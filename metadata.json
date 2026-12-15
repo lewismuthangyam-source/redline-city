@@ -1,0 +1,6 @@
+{
+  "name": "Redline City",
+  "description": "3D open-world street racing and police pursuit game with Blacklist rivals, Heat 1-6 pursuits, Drift, Drag, Lap Knockout, and full car customization.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

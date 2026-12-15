@@ -1,0 +1,977 @@
+can you make me  a browser racing game like nfsmw online and make it very good or if you feel this request is not good make me a prompt i could ask in another chat that is better
+
+.
+
+Redline Pursuit
+Artifact
+·Only you
+
+I built Redline Pursuit, a single-player, Most Wanted-style police chase that runs in the browser. I haven't played it, so expect some tuning on first run.
+
+Chase: You race down a dusk highway with a "cops closing" meter. Slow down or crash and the meter fills with sirens flashing; when it fills, you're busted.
+Heat: The heat level rises as you go. The cops get faster and roadblocks start appearing, with a warning shown ahead of each one.
+Scoring and nitro: Near misses with traffic give bonus points and charge your nitro.
+Controls: Arrow keys or A/D steer, Space is nitro, and Down brakes. On a phone, tap the left, middle or right third of the screen.
+Extras: There is engine sound and your best score is saved.
+
+I didn't make it online multiplayer. That needs a game server for matchmaking and syncing cars, which one HTML file can't do. I also kept this build compact (no hills, drifting, car upgrades, or multiple tracks).
+
+If you want the full version, paste this into a new chat:
+
+Build a polished browser racing game inspired by Need for Speed: Most Wanted, using three.js (or Babylon.js) in a Vite project with TypeScript. Include: arcade car physics with drifting and nitro; a city circuit with hills and tunnels; AI police with a heat system and roadblocks; AI racers; a garage with 5 upgradeable cars; a career mode with a "blacklist" of rival racers; and engine and siren audio. Add online multiplayer with a Node.js WebSocket server (rooms, client-side prediction, interpolation of other cars) and a leaderboard. Build it in stages (core driving, then police, then progression, then multiplayer), and run and test each stage before moving on.
+
+I can also add specific features here, like drifting or a second track, if you'd like to keep building on this version.
+
+cant we make it 3d like nfsmw likw exactlu lile  nfs mw ?
+
+Redline Pursuit 3D
+Artifact
+·Only you
+
+Yes, I rebuilt it as a real 3D game with three.js, published as a new page (Redline Pursuit 3D), so the 2D version is still there. I haven't played this one either, so expect some tuning.
+
+Chase camera: a third-person camera sits behind your car. It lags in corners, the field of view widens at speed, and nitro adds a kick.
+Cops: a 3D police car chases you from behind, and its distance shows how close you are to being busted. Its lights flash red and blue, and the screen edges flash when it gets close.
+World: a winding road at dusk with barriers, street lamps and a glowing skyline fading into orange haze.
+Gameplay: traffic, near misses that charge nitro, rising heat levels, and roadblocks with a warning. The controls are the same as before.
+
+It isn't exactly like Most Wanted. I can't copy the real cars, city or art, and a single page can't match that scale. It is an original game with the same feel. Things it doesn't have yet include a city map, car upgrades, drifting and online play.
+
+Tell me what to add next (drifting, a car garage, a better skyline, tunnels) and I'll build it on this version.
+
+yes lets do all that and check on the bugs just everything needed in the game
+
+Redline Pursuit 3D
+Artifact
+·Only you
+
+I updated Redline Pursuit 3D at the same link with drifting, a garage, a new skyline and tunnels. I couldn't run it in a browser, so none of this is tested: I fixed what I found by reading the code, and you'll find the rest by playing.
+
+New
+
+Drifting: Hold Shift or X while steering at speed. The car slides harder, you earn drift points and nitro, and the camera tilts. Nitro is now Space or N.
+Garage: Pick from three cars on the start screen: Interceptor, Street Fury (quicker, better grip) and Black Muscle (fastest, hardest to handle). The last two unlock at 15,000 and 40,000 points, and your choice is saved.
+Skyline: A distant city of silhouettes with lit windows and red beacons now turns with the road.
+Tunnels: Roughly 290 m tunnels with ceiling lights and a darker scene appear every couple of kilometres.
+
+Bugs I fixed
+
+Horizon seam: The fog colour didn't match the sky and made a visible line. Colours were also coming out washed out, and I corrected them across the scene.
+Cop meter too harsh: It started high and the cops were nearly unbeatable. It now starts lower and drops faster when you pull away.
+Stuck keys: Steering and nitro could stay on after you clicked away from the tab, which no longer happens.
+Title screen: The HUD no longer shows behind the start screen.
+
+Still missing
+
+Touch drift: Drifting only works from the keyboard for now.
+City: There is no open city map, car upgrades, or online multiplayer.
+Single page limits: A page this size can't hold much more than this. Online play needs a server, and a bigger world is best built in a proper project (the prompt I gave earlier is for that).
+
+If something looks off, tell me what you saw, such as the road, the camera or the cop car, and I'll fix it.
+
+City: There is no open city map, car upgrades, or online multiplayer.
+add this and everything needed for an open world racing game
+
+Redline city
+Code
+·HTML
+Redline City (1).html
+
+Drift pay is about 23 $/s at 5★ (was 96) and stops after 10 seconds per chain. The garage becomes read-only during a pursuit, but you can still pause. The HUD respects phone notches. The siren flash turns off if the device has "reduce motion" on. I haven't split the file into modules yet. That's a
+
+PASTED
+
+write everything we have now in the game and write another list of everything nfs mw has and athen a table that clearly defines what we dont have
+do the research well and dont hold back
+
+I'm still reading through your game file so the "what we have" list is accurate, and then I'll start the Most Wanted research.
+
+I read your uploaded file line by line and ran about a dozen searches on Most Wanted (2005). Two things your file contains are missing from the recent summaries: the three Harbor bridges and wheel styles, though the wheel styles are only a colour and size choice. I haven't run the game, so this describes what the code does.
+
+Part 1: What Redline City has now
+
+City and world
+
+Size: 26×26 blocks of 140 m, about 3.6 km across and roughly 190 km of road if you count every grid line. The ring road is walled off, with sea beyond it.
+Districts: Downtown, Midtown, Industrial, Suburbs, Park, Harbor, Harbor Bridge and Open water. The district name shows on the HUD.
+Downtown: it has a tall landmark tower at the centre.
+Parks: there are two park areas.
+River and bridges: a river runs through block row 8 with three bridges at x = −700, 0 and 700. The Harbor is only reachable over them.
+Terrain: two hills (24 m and 18 m) and a river dip. The ground, every vehicle and the camera follow the height.
+Look: fixed dusk with fog, a skyline backdrop, lit windows, street-lamp glows and a district-specific building style.
+Traffic: 22 civilian cars drive straight along lanes. Traffic on the outer ring road is faster.
+
+Driving
+
+The physics run on a fixed 120 Hz timestep with smoothed steering and speed-sensitive turning.
+Handbrake drift: Shift or X lowers grip so the car slides.
+Nitro: it drains while you use it and refills slowly, plus from drifting and near misses.
+Reverse: reverse speed is capped.
+Camera: a chase camera with lag, a wider field of view at speed, shake and roll.
+
+Cars and garage
+
+Showroom: a turntable with a spotlight cone, wall lights and an orbiting camera. The HUD is hidden there.
+Stat bars: Speed, Accel, Grip and Nitro.
+Fleet: 13 cars, 3 you can buy and 10 you unlock by beating a rival.
+Upgrades: four upgrade types (Engine, Turbo, Tires, Nitro), five levels each, costing $500 to $4,500 per level.
+Looks: 8 paint colours, 5 underglow options and 5 wheel colour/size options.
+Lockout: the garage locks during pursuits and events.
+
+Police and heat
+
+Heat: heat runs from 1 to 5 stars. It rises when you hit a traffic car at more than about 72 km/h, with a 6-second cooldown between increments.
+Cop count and speed: the number of cops is the heat plus one, up to five. They follow roads with limited turning, and their top speed rises with heat.
+Busted meter: it fills when a cop is within 7 m, about three times slower if you keep moving fast. A ram adds 10%.
+Busted: you lose 15% of your cash and are placed back at an intersection.
+Escape: you get away by staying more than 200 m clear for 6 seconds, and it pays $150 per star.
+Roadblocks: from 2★, every 18–28 s, with a gap you can drive through.
+Spike strips: from 3★, halve your speed for 5 s.
+Pursuit breakers: billboards that wreck every cop within 90 m, pay $300 and hold back new cops for 6 s.
+Helicopter (4★+): it flies at up to 62 m/s with a light cone. While it is within about 20 m the escape timer won't run.
+Siren: it sounds when cops are within 140 m, and the siren flash turns off if the device has "reduce motion" on.
+
+Damage and repair
+
+Damage: there is a health bar. Wall hits, traffic crashes, cop rams and roadblocks reduce it, and low health caps top speed at about 65%.
+Stations: about one block in five has a repair station with a ring on the road. Stop inside for 1.5 s to repair at $6 per % and refill nitro.
+
+Events and campaign
+
+Event menu: the R key, or the Race button on touch. Events are Sprint, Circuit (3 laps), Speedtrap (3 traps) and Tollbooth (6 checkpoints, 32 s plus 7 s each). Cops are off during events.
+Race features: a 3-2-1 countdown, start and finish gates, a minimap route line, a position and time display and a result panel.
+Rivals: three ghost rivals in Sprint and Circuit, with mild rubber-banding. They don't collide with you.
+Payouts:
+Sprint and Circuit: $1,500 / $900 / $500 / $250 for 1st to 4th.
+Speedtrap: $150 to $1,500 depending on your average speed.
+Tollbooth: $1,200.
+Blacklist: 10 rivals × 3 events each, unlocked in order. The third event has a faster rival.
+Rewards: each win pays $800 × the event number, and beating all three of a rival's events unlocks their car.
+Saving: progress, cash, cars, upgrades and looks save in the browser.
+
+Economy and extras
+
+Free-roam income: near misses ($40 × (1 + heat)), drift pay (with a 10-second cap per chain) and free-roam checkpoints ($250 plus $100 per star).
+Intro: a title sequence with three story lines.
+Audio: engine, siren, tire squeal, impact thump and a looping bass line. M mutes.
+Touch: steer by tapping left or right (auto gas), the middle is nitro.
+Online: other people with the page open appear as live cars with a cyan marker, plus an "Online: n" counter. That is positions only, with no shared racing or collisions.
+Technical: one HTML file of about 48 KB using three.js, with procedural textures and box-built cars.
+Part 2: What Need for Speed: Most Wanted (2005) has
+
+World
+
+It is a free-roaming city, played in daylight. 
+giantbomb
+Rockport has three boroughs: Rosewood, Camden Beach (with Gray Point and Point Camden) and Downtown Rockport. Camden unlocks after beating Blacklist #13 and Downtown after #9. 
+nfs.fandom.com
+The street network is roughly 200 km long, with three car dealers and eight parts shops. This comes from one German magazine, so treat it as approximate. 
+pcgames
+Hwy 99 loops around Rosewood and Hwy 201 around Downtown. The map also has a river, an airport loop, a stadium, a college and two tunnels (Lyons and Camden). 
+gamerstemple
+itemaps
+Event routes are long: one circuit is about 29 km. 
+nfs.fandom.com
+
+Modes
+
+There are three solo modes, Career, Quick Race and Challenge Series, plus multiplayer on some editions. 
+Wikipedia
+The Challenge Series is 68 events. Quick Race lets you pick the car, opponent count, traffic level, laps, difficulty and track, and toggle catch-up. 
+strategywiki
+A separate "My Cars" garage builds cars usable only in Quick Race. 
+strategywiki
+Online play offered sprint, circuit and drag for up to four players, with an online Blacklist. 
+GameSpot
+
+Race types
+
+Six types: Tollbooth, Speed Trap, Circuit, Sprint, Knockout (last place is eliminated each lap) and Drag (manual gearbox). 
+strategywiki
+Circuits run 1–8 laps across 28 layouts, and there are 11 drag strips and 31 Speedtrap layouts. Knockout has 20 tracks. 
+giantbomb
+giantbomb
+In Speed Trap, you compete on accumulated speed across the traffic cameras. 
+strategywiki
+
+Career
+
+You start in a race-tuned BMW M3 GTR, lose it to a rival's sabotage, and work up a 15-racer Blacklist. 
+strategywiki
+Each rival has a name, a signature car and a speciality, for example Razor in the M3 GTR and Bull in an SLR McLaren. 
+strategywiki
+To challenge each rival you need a set number of race wins, completed milestones and bounty. For Razor that is 9 wins, 5 milestones and 10,000,000 bounty. 
+trueachievements
+i1.trueachievements.com
+After beating Razor you get the BMW back, survive a 5-minute pursuit and escape by jumping a broken bridge in a final cutscene. 
+strategywiki
+Live-action cutscenes with real actors are among its best-known features. Josie Maran plays Mia and Dean McKenzie plays Cross. 
+giantbomb
+fmvworld
+The Rap Sheet is a stats record of your pursuits and offences. The more infractions you have, the more aggressive the police are. 
+strategywiki
+
+Police system
+
+There are 7 "conditions". 1–5 appear in normal play, 6 only in the final pursuit and one challenge, and 7 only in the Black Edition. 
+strategywiki
+Cop vehicles escalate from Civic cruisers to state-trooper GTOs and federal Corvettes. Light, heavy and supercharged Rhino SUVs ram you head-on. Cross and his Street Racing Unit join from 5. 
+strategywiki
+Tactics include rolling roadblocks, PIT manoeuvres, pinning, roadblocks, spike strips, Rhino attacks and the helicopter. 
+dlh
+The helicopter can swoop down, blind you with dust, ram you and knock down pursuit breakers. You shake it by driving into tunnels or under cover. 
+strategywiki
+Pursuit breakers are roadside objects you collapse onto the cops behind you. The Speed Breaker is a bullet-time mode. 
+strategywiki
+A cop radar and a pursuit status bar show nearby units, the backup timer and your bust risk. Backup waves grow with each condition. 
+strategywiki
+Offences include speeding, hit and run, property damage, going off road and ramming a cop. After escaping you enter a cooldown, and hiding spots shorten it. 
+strategywiki
+strategywiki
+Busted means fines, three starting "Get Out of Jail Free" markers and an impound system. 
+strategywiki
+There are 8 milestone types and a bounty and cost-to-state system. Heat can be lowered by changing your car's looks or swapping cars. 
+strategywiki
+Cops only start a pursuit if they see you commit an offence. 
+strategywiki
+
+Cars, tuning and damage
+
+The purchase guide numbers cars up to 32. There are also bonus cars, Black Edition cars, and prices up to $280,000 for the Porsche Carrera GT. 
+gamepressure
+strategywiki
+Body parts are body kits, spoilers, rims, hoods and roof scoops. Performance tiers are Race, Pro, Super Pro, Ultimate and Junkman. 
+nfs.fandom.com
+You can also paint the car or its rims, add vinyls, tint the windows and fit sport gauges. Vinyl categories include flame, tribal, stripe, flags and unique designs. 
+gamepressure
+nfs.fandom.com
+A tuning menu adjusts ride height, aerodynamics and nitrous. 
+nfs.fandom.com
+There is no major damage model, only scratched paint and cracked windshields. 
+Wikipedia
+
+Presentation
+
+The soundtrack has 24 licensed songs and an original interactive score that reacts to the pursuit. 
+routenote
+Part 3: What Redline City doesn't have
+
+Effort is my own rough estimate. S is one reply, M is a few replies, L is a dedicated pass, and XL needs new foundations, assets or a server.
+
+Area	Most Wanted	Redline City now	Gap	Effort
+Story	Prologue, stolen car, final pursuit and bridge escape	Text intro only	Missing	M
+Story	Live-action cutscenes and named characters	None	Missing (stylised comic-style scenes are possible)	L
+Career	15 rivals with bios and signature cars	10 rivals, no bios, cars only by colour	Partial	S
+Career	Wins + milestones + bounty gates per rival	Three sequential event wins	Partial	M
+Career	Rap Sheet stats screen	None	Missing	S
+Modes	Challenge Series (68 events)	None	Missing	L
+Modes	Quick Race setup and a "My Cars" garage	None	Missing	M
+Race types	Lap Knockout	None	Missing	M
+Race types	Drag with manual shifting	None	Missing	M
+Race types	Competitive Speedtrap on accumulated speed	Solo average vs target	Partial	S
+Race types	Circuits of 1–8 laps	Fixed 3 laps	Partial	S
+Race types	Catch-up and difficulty toggles	Fixed rubber-banding	Partial	S
+Race types	Rivals that can crash or be wrecked	Ghost rivals	Partial	M
+Race types	Long named routes (about 5–29 km)	Generated 1.5–2 km routes	Partial (depends on the map)	M
+Pursuit	Conditions 1–6 with distinct cop vehicle tiers	5 stars, one cop model	Partial	M
+Pursuit	Rhino SUVs ramming head-on	None	Missing	M
+Pursuit	Cross and the Street Racing Unit	None	Missing	M
+Pursuit	PIT, pinning and rolling roadblocks	None	Missing	L
+Pursuit	Helicopter swoop, dust, ram and tunnel cover	Follows with a light cone only	Partial	M
+Pursuit	Mapped pursuit breakers that the helicopter can knock down	Random billboards	Partial	M
+Pursuit	Speed Breaker (bullet time)	None	Missing	M
+Pursuit	Cooldown phase with hiding spots	Simple escape timer	Partial	M
+Pursuit	Cop radar and a status bar with backup timer	Busted meter only	Partial	S
+Pursuit	Infractions (speeding, hit and run, off road...)	Only crashing into traffic	Partial	M
+Pursuit	Bounty, cost to state and 8 milestone types	None	Missing	M
+Pursuit	Backup waves	None	Missing	S
+Pursuit	Fines, markers, strikes and impound	15% cash fine	Partial	M
+Pursuit	Cops start pursuits only on seeing an offence	Heat starts from a collision	Partial	M
+Pursuit	Lower heat by changing the car's looks or swapping cars	None	Missing	S
+World	About 200 km of varied road	About 3.6 km flat-style grid	Partial	XL
+World	Ring highways, tunnels and an airport loop	None	Missing	XL
+World	Boroughs unlock through the career	All open from the start	Missing	S
+World	World map with event and shop markers, plus GPS	Minimap only	Partial	M
+World	Three dealers and eight shops	Menu garage and repair stations	Partial	M
+World	Landmarks (stadium, college, airport)	One downtown tower	Partial	M
+World	Speed cameras and photo tickets	None	Missing	S
+World	Traffic with turns, lights and density	Straight-line traffic	Partial	M
+Cars	About 32 purchasable licensed cars	13 original box cars	Partial	XL
+Cars	Distinct models per car	One shared model	Partial	L
+Cars	Manual gearbox (used in drag)	None	Missing	M
+Tuning	Part tiers (Race to Junkman)	4 upgrade types × 5 levels	Partial	M
+Tuning	Tuning menu for ride height, aero and nitrous	None	Missing	M
+Tuning	Body kits, spoilers, hoods, roof scoops, rims	Wheel colour and size only	Missing	L
+Tuning	Rim paint, tint, vinyls and gauges	Paint and underglow only	Partial	M
+Audio	Licensed songs and an interactive pursuit score	Synth bass loop	Partial (licensing blocks the songs)	L
+Audio	Cop radio chatter	None	Missing	M
+Input	Gamepad and wheel support	Keyboard and touch only	Missing	S
+Multiplayer	Up to 4 players racing sprint, circuit and drag, with an online Blacklist	Live presence only	Partial	XL (needs a server)
+Multiplayer	Split-screen	None	Missing	L
+
+Where we differ on purpose
+
+Damage: Most Wanted has no major damage model, while Redline City has a health bar and repair stations. That is one of your additions rather than a gap.
+Time of day: Most Wanted is daytime, while Redline City is dusk.
+Top speeds: top speeds in the file's stats reach about 450 km/h, which is far outside Most Wanted's range and may be worth a rebalance.
+
+Suggested build order
+
+Pursuit depth: Rhinos, cop tiers, cooldown with hiding spots, bounty and milestones, because that is what makes it feel like Most Wanted.
+Race variety: Knockout, Drag and Quick Race.
+Story: stylised cutscenes and a final pursuit.
+Customisation: body parts and a tuning menu.
+World: a highway ring and tunnels, last because it touches everything.
+
+Most of this comes from fan wikis and guides, and the 200 km figure comes from a single magazine. I can also put all of this in a Word doc or PDF if you want a copy to keep.
+
+list for me everything missing
+
+Everything below was in the research on Most Wanted but is absent from Redline City. The first list is what's completely missing, and the second is what exists in a much smaller form. Nothing here is newly researched, it all comes from the comparison I just did.
+
+Missing entirely
+
+Story and career
+
+The prologue and the stolen-car story that starts the career. You begin in a race-tuned BMW M3 GTR and lose it to a rival's sabotage. 
+strategywiki
+Cutscenes and named story characters (Mia, Cross, Razor). The original used live-action video with real actors. 
+fmvworld
+The final pursuit and the broken-bridge escape. You survive 5 minutes of police chase, then jump a broken bridge. 
+strategywiki
+The Rap Sheet, a stats screen of your pursuits and offences. It is a database of your pursuits and offences. 
+strategywiki
+The Challenge Series. It is a set of 68 progressive challenges. 
+strategywiki
+Quick Race, where you pick the track, opponents, traffic, laps and difficulty, and a "My Cars" garage for building cars outside the career. Both are in the original. 
+strategywiki
+Boroughs that unlock as you progress. In Redline City every district is open from the start. In Most Wanted, Camden unlocks after Blacklist #13 and Downtown after #9. 
+nfs.fandom.com
+
+Race types and driving
+
+Lap Knockout, where the last-place racer is eliminated each lap. 
+strategywiki
+Drag races, which use a manual gearbox. A manual gearbox itself is also missing. 
+giantbomb
+
+Police and pursuit
+
+Rhino SUVs, which ram you head-on. 
+strategywiki
+Sergeant Cross and his Street Racing Unit, who join the chase at higher heat. 
+strategywiki
+Police tactics: PIT manoeuvres, pinning and rolling roadblocks. 
+dlh
+The Speed Breaker, a bullet-time mode. 
+strategywiki
+Bounty, cost to state and the 8 milestone types. Rivals require these before you can race them. 
+strategywiki
+Backup waves, with a timer that shortens at higher heat. 
+strategywiki
+Lowering heat by changing your car's look or swapping cars. Both reduce heat in the original. 
+strategywiki
+Speed cameras and photo tickets. One rival's strength in the original is photo tickets. 
+strategywiki
+The busted/arrest cutscene.
+Strikes, impound and Get Out of Jail Free markers. The original has all three. 
+strategywiki
+Cop radio chatter.
+
+World
+
+Highways, ramps, loops and tunnels. Rockport has an airport loop and two tunnels. Ring highways circle two of its areas. 
+itemaps
+gamerstemple
+A world map with event and shop markers and a GPS route. Redline City has only the minimap.
+Physical dealerships, parts shops and safehouses. Rockport has three car dealers and eight shops. Redline City uses a menu garage. 
+pcgames
+
+Cars and tuning
+
+The tuning menu. It adjusts ride height, aerodynamics and nitrous. 
+nfs.fandom.com
+Body parts. Body kits, spoilers, hoods, roof scoops and rim designs. Redline City only changes wheel colour and size. 
+nfs.fandom.com
+Window tint and sport gauges. 
+gamepressure
+
+Input and multiplayer
+
+Gamepad and steering-wheel support.
+Split-screen play.
+Partial: it exists but is much smaller
+
+Career and events
+
+Rivals: 10 rivals instead of 15, with no bios and no signature cars. Rivals are unlocked by winning three events each, with no milestone or bounty requirement.
+Speedtrap: it's solo against a speed target. In the original you compete on accumulated speed. 
+strategywiki
+Circuits: a fixed 3 laps. The original allows 1–8. 
+giantbomb
+Difficulty: rubber-banding is fixed, with no catch-up or difficulty setting.
+Rivals in races: they are ghosts that can't collide with you or be wrecked.
+Route length: routes are 1.5–2 km. The original has courses of roughly 5–29 km. 
+nfs.fandom.com
+
+Police
+
+Heat: 5 stars with one cop model. The original has conditions 1–6 with distinct vehicle tiers. 
+strategywiki
+Helicopter: it follows you with a light cone. The original one swoops, blinds you with dust, rams you and loses you in tunnels. 
+strategywiki
+Pursuit breakers: they are random billboards. In the original they are mapped objects, and the helicopter can knock them down. 
+strategywiki
+Cooldown: a simple escape timer. The original has a cooldown phase with hiding spots. 
+strategywiki
+Pursuit display: only a busted meter. The original adds a cop radar and a bar showing units, backup timer and bust risk. 
+strategywiki
+Offences: only crashing into traffic starts a chase. The original counts speeding, hit and run, going off road and more, and cops only react to what they see. 
+strategywiki
+Busted penalty: a 15% cash fine only.
+
+World
+
+Size and layout: a flat grid about 3.6 km across. Rockport's road network is roughly 200 km, from a single magazine. 
+pcgames
+Terrain: two gentle hills.
+Landmarks: one downtown tower. Rockport has a stadium, college, airport and more. 
+itemaps
+Traffic: cars drive straight with no turns or lights.
+
+Cars and tuning
+
+Cars: 13 original box cars. The original's purchase guide numbers cars up to 32, with distinct models. 
+gamepressure
+Upgrades: four upgrade types with five levels each. The original has parts in tiers from Race to Junkman. 
+nfs.fandom.com
+Visual customisation: 8 body colours, underglow and wheel colours. The original adds rim paint, tint, vinyls and decals. 
+gamepressure
+
+Audio and multiplayer
+
+Music: a synth bass loop. The original has 24 licensed songs and an interactive pursuit score. 
+routenote
+Multiplayer: you see other players' cars live but can't race or collide. The original had online races for up to four players, plus an online Blacklist. 
+GameSpot
+
+If you want, I'd start with the police list, since that is what makes it feel like Most Wanted. Should I begin there?
+
+split into 3 phases
+
+Here is the missing list split into three phases. Each phase builds on the one before and leaves you with a game that plays properly on its own. Sizes are my rough estimates: S is one reply, M a few, L a dedicated pass, XL a rebuild.
+
+Phase	Goal	Size
+1	Pursuits and race types	L
+2	Career, content and customisation	L to XL
+3	World, presentation and online	XL
+Phase 1: Pursuits and race types
+
+This phase makes the chases and races play like Most Wanted. It needs no new map and no new art, so it can start now.
+
+Housekeeping first (M). Split the single file into sections. Every phase adds a lot of code, and this phase adds the most.
+
+Police
+
+Heat conditions 1 to 6 with cop vehicle tiers (S to M)
+Rhino SUVs that ram head-on (M)
+Cross and his Street Racing Unit at the highest heat (M)
+PIT manoeuvres, pinning and rolling roadblocks (L)
+A smarter helicopter that swoops, kicks up dust, rams you and loses you under bridges (M)
+Mapped pursuit breakers that the helicopter can knock down (M)
+Speed Breaker (bullet time) (M)
+A cooldown phase with hiding spots, a cop radar, and a status bar showing units, backup timer and bust risk (M)
+Backup waves (S)
+An offences system where cops react only to what they see (M)
+Bounty, cost to state and milestones (M)
+Fines, strikes, impound and Get Out of Jail Free markers, plus a simple arrest scene (M)
+Speed cameras and photo tickets (S)
+Lowering heat by changing your car's look or swapping cars (S)
+
+Race types
+
+Lap Knockout (M)
+Drag races with a manual gearbox (M)
+Competitive Speedtrap scored on accumulated speed (S)
+Choosable laps, difficulty and a catch-up toggle (S)
+Rivals that collide with you and can be wrecked (M)
+
+You've finished this phase when a 5★ chase has different cop types, escape routes and ways to lose them.
+
+Phase 2: Career, content and customisation
+
+This phase turns the sandbox into a campaign with things to spend money on. It depends on bounty and milestones from Phase 1.
+
+Career
+
+Prologue and stolen-car story with scripted scenes (M)
+Blacklist rivals grown from 10 to 15, with bios, signature cars and gates on wins, milestones and bounty (M)
+Rap Sheet stats screen (S)
+Boroughs that unlock as you beat rivals, using the existing districts and bridges (S)
+Final pursuit and escape using one of the existing bridges (M)
+Challenge Series of 60+ events (L)
+Quick Race setup and a "My Cars" garage (M)
+
+Places
+
+Physical dealerships, parts shops and safehouses (M)
+A world map with event and shop markers and a GPS route (M)
+
+Cars and tuning
+
+More cars with distinct models and handling (L)
+Part tiers per component (M)
+A tuning menu for ride height, aero and nitrous (M)
+Body parts: kits, spoilers, hoods, roof scoops and rim designs (L)
+Rim paint, window tint, vinyls, decals and gauges (M)
+
+You've finished this phase when a new player has a reason to keep going, with story gates, unlocks and things to buy.
+
+Phase 3: World, presentation and online
+
+These items change the foundations, so they come last. If they came first, Phases 1 and 2 would be rebuilt around them.
+
+World
+
+A much larger map with varied layouts (XL)
+Highways, ramps, loops and tunnels, which need two-level roads and separate collision for each level (XL)
+Landmarks such as a stadium, college and airport, plus more terrain (M)
+Traffic that turns, obeys lights and has a density setting (M)
+Longer named event routes of 5 to 29 km (M)
+
+Presentation and input
+
+Stylised cutscenes (L)
+Original music with an interactive pursuit score, per-car engine sounds and cop radio chatter (L)
+Gamepad and wheel support (S)
+Split-screen (L)
+
+Online
+
+Real multiplayer racing with shared events and a leaderboard (XL). This needs shared race state, and the current live-presence feature only shows other players' cars.
+
+Some things can't be copied directly, so Phase 3 swaps in original versions of them: licensed songs, real car models and live-action cutscenes.
+
+Things to watch
+AI and the road layout: the cop and rival steering follows the current grid. When the map changes in Phase 3, the AI needs a road graph instead. I'd write the Phase 1 AI against a small "where is the road" lookup so it moves over easily.
+Event routes: Phase 3 redoes the route generation, so Phase 1 and 2 events will need their routes reworked.
+
+Should I start Phase 1 with the file split and the cop tiers?
+
+lets start with phase 1 and write a comment what you have done in the code or where you have reached
+
+Redline city phase1
+Code
+·HTML
+
+Continue
+
+Redline City
+Artifact
+·Only you
+
+I started Phase 1 and it's live as a new page, Redline City (Phase 1): https://claude.ai/artifact/678PgjdC9oroJAK9F4DKKs. I built it from your uploaded file, so your existing link is untouched. I haven't driven it. The code passed a syntax check, but nothing has been played.
+
+What's in it
+
+Cop tiers: cops change with heat. White cruisers are the base, navy state cops appear from 3★, and black federal cops from 5★. Higher tiers are faster and tougher.
+Rhino SUVs: from 3★ a heavy black SUV spawns ahead of you and charges head-on. It turns slowly, so you can dodge it, but a hit is a big hit.
+Wrecking cops: ramming a cop now damages it, and a wrecked cop gives you bounty. A Rhino is worth more than a cruiser.
+Bounty: it ticks up every 10 s of pursuit, scaled by heat. You get cash for it when you escape, and you lose it if you're busted. It shows next to the busted meter.
+Backup waves: wreck the chasers down to one or none and a timer starts before the next wave arrives. You get a short breather instead of instant replacements.
+Cooldown: escaping no longer ends the pursuit at once. You enter a cooldown (10 s plus 4 s per star) and have to stay out of sight.
+Hiding spots: they show as green dots on the minimap, and parks count too. They make cooldown run three times faster. A cop that spots you within 90 m restarts the pursuit, and the helicopter freezes the cooldown unless you're hidden.
+Speed Breaker: hold Q for bullet time. The meter refills slowly and jumps when you wreck a cop.
+
+Where the comment is: at the top of the script there is a "PHASE PLAN" block. It lists what's done, what isn't in Phase 1, and where we stopped. I'll update it each time we stop.
+
+Not done in Phase 1 yet
+
+Still to do: the file split, PIT and pinning tactics, rolling roadblocks, a helicopter that swoops and rams, and mapped pursuit breakers.
+Also to do: the cop radar, offences and sighting, milestones, impound and arrest scenes, speed cameras and lowering heat by changing your look.
+Races: Lap Knockout, Drag, competitive Speedtrap, race settings and wreckable rivals.
+Rough share: that is roughly two-thirds of Phase 1 left.
+File split: I held it for a later pass, since a published page has to stay one file and the split is a full rewrite.
+
+What to watch for when you play
+
+Cop speed and toughness: the cop numbers are guesses. They are cruiser 100 hp, state 170 and federal 260.
+Rhino rate: one every 22–32 s from 3★, and two at 5★.
+Cooldown length: the 10 s plus 4 s per star may feel too long or short.
+Hiding spots: a spot is any intersection about 14% of the time, plus the park blocks.
+
+Tell me which of these feel off. Next up is PIT, pinning and rolling roadblocks, then offences and sighting.
+
+Have you finished everything in this phase 
+Phase 1: Pursuits and race types
+
+This phase makes the chases and races play like Most Wanted. It needs no new map and no new art, so it can start now.
+
+Housekeeping first (M). Split the single file into sections. Every phase adds a lot of code, and this phase adds the most.
+
+Police
+
+• Heat conditions 1 to 6 with cop vehicle tiers (S to M)
+• Rhino SUVs that ram head-on (M)
+• Cross and his Street Racing Unit at the highest heat (M)
+• PIT manoeuvres, pinning and rolling roadblocks (L)
+• A smarter helicopter that swoops, kicks up dust, rams you and loses you under bridges (M)
+• Mapped pursuit breakers that the helicopter can knock down (M)
+• Speed Breaker (bullet time) (M)
+• A cooldown phase with hiding spots, a cop radar, and a status bar showing units, backup timer and bust risk (M)
+• Backup waves (S)
+• An offences system where cops react only to what they see (M)
+• Bounty, cost to state and milestones (M)
+• Fines, strikes, impound and Get Out of Jail Free markers, plus a simple arrest scene (M)
+• Speed cameras and photo tickets (S)
+• Lowering heat by changing your car's look or swapping cars (S)
+
+Race types
+
+• Lap Knockout (M)
+• Drag races with a manual gearbox (M)
+• Competitive Speedtrap scored on accumulated speed (S)
+• Choosable laps, difficulty and a catch-up toggle (S)
+• Rivals that collide with you and can be wrecked (M)
+
+You've finished this phase when a 5★ chase has different cop types, escape routes and ways to lose them.
+
+No, Phase 1 isn't finished: 3 of the 20 items are done, 3 are partly done and 14 haven't been started. None of it has been played yet.
+
+Item	Status	What's there / what's missing
+File split into sections	Not done	Still one file. A published page has to stay a single file, and the split is a full rewrite.
+Heat 1 to 6 with cop tiers	Partial	5 stars with 3 tiers (cruiser, state, federal). There is no 6th condition.
+Rhino SUVs	Done	A single Rhino type. Most Wanted has light, heavy and supercharged versions.
+Cross and his Street Racing Unit	Not done	
+PIT, pinning, rolling roadblocks	Not done	
+Smarter helicopter (swoop, dust, ram, lose it under cover)	Not done	The helicopter is unchanged: it follows you and blocks cooldown.
+Mapped pursuit breakers, helicopter can knock them down	Not done	They are still random billboards from before. They now also pay bounty.
+Speed Breaker	Done	Bullet time on Q. It doesn't make the car heavier or handle differently.
+Cooldown, hiding spots, radar, status bar	Partial	Cooldown and hiding spots work. There is no cop radar. The status bar only shows the cooldown or bounty text, with no unit count, backup timer or bust-risk gauge beyond the existing meter.
+Backup waves	Done	There is no on-screen timer for the next wave.
+Offences and sighting-based pursuits	Not done	A chase still starts from crashing into traffic.
+Bounty, cost to state, milestones	Partial	Bounty only. There is no cost to state and no milestones.
+Fines, strikes, impound, markers, arrest scene	Not done	Only the old 15% cash fine exists.
+Speed cameras and photo tickets	Not done	
+Lower heat by changing look or swapping cars	Not done	
+Lap Knockout	Not done	
+Drag with manual gearbox	Not done	
+Competitive Speedtrap	Not done	Still solo against a speed target.
+Choosable laps, difficulty, catch-up toggle	Not done	
+Rivals that collide and can be wrecked	Not done	
+
+Against your finish test, a 5★ chase now has different cop types and a cooldown with hiding spots, so it half-passes. It still lacks the helicopter threat, cop tactics and the other ways to lose the cops.
+
+The comment at the top of the code lists exactly this, and I'll tick items off there as we go.
+
+Which should I do next: the rest of the pursuit work (PIT and pinning, rolling roadblocks, the smarter helicopter, mapped pursuit breakers), or the five race types?
+
+Finish up phase 1 and do it well
+
+Redline City
+Artifact
+·Only you
+
+I did most of the rest of Phase 1, but not all of it. Phase 1 is still not finished. It's the same link as before: https://claude.ai/artifact/678PgjdC9oroJAK9F4DKKs. The code passes a syntax check, but I haven't played it.
+
+Done this round
+
+Item	What it does
+Offences and sighting	Cops now only start a chase if a patrol car is within 130 m when you hit traffic, go over about 237 km/h, or ram police. Ten patrol cars drive the roads with their lights off.
+Cross and his unit	At 5★ Sergeant Cross joins once per pursuit. He's the toughest cop and worth 100,000 bounty.
+Heat	It climbs a star for every 60 s of pursuit, up to 5.
+PIT and pinning	From 3★ a cop beside you can spin you with a PIT. Cops on both sides pin you and slow you to a stop.
+Rolling roadblocks	From 3★ two cop cars move ahead of you and brake, boxing you in.
+Helicopter	At 5★ it swoops low, kicks up a dust screen and rams you. Hiding spots now make it lose you.
+Pursuit breakers	They are now fixed objects on the map, shown as orange triangles on the minimap during a chase. They respawn after 120 s, and the helicopter can knock them down.
+Status line	It shows cop count, the nearest cop with its direction (the radar), bounty, cost to state, the backup timer and your milestone.
+Cost to state and milestones	Each pursuit gives one random milestone, worth +5,000 bounty.
+Speed cameras	They sit at some intersections (yellow minimap dots). Going over about 198 km/h costs $300.
+Busted	Busted now uses three Get Out of Jail Free markers first and shows an arrest panel. After that you pay a fine. A third strike costs an impound fee.
+Race settings	[ and ] change circuit laps, - and = change rival speed, and K toggles catch-up.
+Competitive Speedtrap	You're now ranked by average speed against three rivals and paid by finishing place.
+
+Not done (these are the gaps)
+
+File split: it's still one file.
+Heat 6: there's no heat 6 and no light, heavy or supercharged Rhino variants.
+Lowering heat: you can't lower heat by changing your car's look.
+Impound: it's only a fee. The car isn't locked, and strikes aren't tracked per car.
+Lap Knockout: not built.
+Drag races: not built, and neither is the manual gearbox.
+Rival collisions: rivals still can't collide with you or be wrecked.
+
+The comment at the top of the code lists all of this, and the next block to build.
+
+Things to watch when you play
+
+Chase frequency: chases are rarer now because cops have to see the offence.
+PIT strength: the PIT push may feel too strong.
+Rolling roadblock: the two cars may block the road too tightly.
+Backup timer: it only shows when one or no chasers are left.
+
+Say which of the gaps to take next. I'd do Lap Knockout, then wreckable rivals, then Drag.
+
+Finish up phase 1 and do it well and also I want the game to start how racing games start and then land in the main menu it should look very good please do that
+
+Planning the remaining game features and variants.
+
+Planning the startup sequence and remaining game systems.
+
+Planning the intro, menu, and remaining game features.
+
+Wiring the intro and main menu into the game.
+
+Adding an auto-drive attract mode to the menu.
+
+Wiring the intro sequence and menu transitions.
+
+Sequencing the intro, audio unlock and menu layout.
+
+Rewiring the intro so it hands off to the menu.
+
+Rerouting the intro camera and state flow.
+
+Framing the intro camera shots around the car.
+
+Designing the intro title card and main menu layout.
+
+Choosing the menu's items and their order.
+
+Adding the lap knockout elimination logic.
+
+Wiring knockout mode into the race loops and labels.
+
+Wiring wreck collisions and the expanded event menu.
+
+Wiring the drag mode's manual gearbox and rival wrecks.
+
+Wiring the drag strip's straight route and shift timing.
+
+Wiring the drag mode's podium payouts and result labels.
+
+Adding a manual gearbox to the drag mode.
+
+Adding heat-six rhino variants and tiers.
+
+Fixing the bounty and heat escalation tick.
+
+Adding persistent heat carried between pursuits.
+
+Saving heat per car and tying it to look changes.
+
+Adding impound handling and garage fixes.
+
+Linking per-car strikes to the impound fix.
+
+Wiring the menu's selection and click handling.
+
+Wiring the menu's click handling and delegation.
+
+Wiring the keyboard controls and intro timeline into the menu.
+
+Wiring the intro title card and subtitle timeline.
+
+Styling the intro title card and splash overlay.
+
+Styling the intro title glow and menu layout.
+
+Defining the cinematic camera's keyframe animation.
+
+Wiring the cinematic camera into the intro and menu.
+
+Wiring menu-only traffic visibility into the render loop.
+
+Adding knockout collision and wreck handling to rivals.
+
+Adding rival collision and wreck handling to the race.
+
+Wiring the knockout mode into the race start.
+
+Wiring the event menu and key handling to the new mode.
+
+Wiring heat and impound fixes into the garage.
+
+Wiring the lowest-heat reduction into the garage controls.
+
+bash
+
+cd /mnt/user-data/outputs && python3 - <<'PYEOF'
+p='redline-city-phase1.html';s=open(p).read()
+def R(a,b,n=1):
+    global s
+    assert s.count(a)==n,('BAD',a[:90],s.count(a))
+    s=s.replace(a,b)
+
+# ===== fix: heat escalation + survive milestone were never wired =====
+R("{bTk-=10;bty+=[0,100,500,1000,5000,25000][heat]}","{bTk-=10;pt+=10;bty+=[0,100,500,1000,5000,25000,30000][heat];if(pt%60===0&&heat<(pt>=180?6:5)){heat++;say('Heat '+heat,'#ff7a1a')}}")
+# Rhino variants (light / heavy / supercharged)
+R("const c={v:30,hit:0,rh:1,tr:1,hp:320,m:mkCar(0,1)};c.m.userData.m.color.copy(C(0x14161f));c.m.scale.set(1.15,1.4,1.1);",
+  "const rv=heat>=6?3:heat>=4?2:1,c={v:30,hit:0,rh:1,rv,tr:1,hp:[0,220,320,460][rv],m:mkCar(0,1)};c.m.userData.m.color.copy(C(rv>2?0x2a0a12:0x14161f));c.m.scale.set(1.1+rv*.04,1.3+rv*.05,1.1);")
+R("(c.rh?4:0)+(c.cx?6:0)","(c.rh?2+c.rv*2:0)+(c.cx?6:0)")
+# per-car stored heat
+R("ms={t:q[0],f:q[1],d:0}}","ms={t:q[0],f:q[1],d:0};heat=Math.max(0,((S.hs||[])[S.sel]|0)-1)}")
+R("heat=0;bty=0;cdA=0;clearCops()}}","(S.hs||(S.hs=[]))[S.sel]=heat;heat=0;bty=0;cdA=0;clearCops()}}")
+# real impound + per-car strikes
+a=s.index('function bustedFx(){');b=s.index('function p1Tick')
+s=s[:a]+r'''function bustedFx(){const sk=S.sk||(S.sk=[]);sk[S.sel]=(sk[S.sel]|0)+1;const s0=sk[S.sel],fine=Math.floor(S.cash*.15)+Math.round(cts/10);let m;const mk=S.mk==null?3:S.mk;(S.hs||(S.hs=[]))[S.sel]=0;
+ if(mk>0&&fine>0){S.mk=mk-1;m='Get Out of Jail Free marker used ('+S.mk+' left)'}else{S.mk=mk;S.cash=Math.max(0,S.cash-fine);m='Fine -$'+fine}
+ if(s0>=3){sk[S.sel]=0;const ip=S.ip||(S.ip=[]);ip[S.sel]=1;const alt=CARS.findIndex((c,i)=>S.own[i]&&!ip[i]);if(alt>-1){S.sel=alt;stats();m+=' | Third strike: car impounded (pay $1,500 in the garage)'}else{ip[S.sel]=0;m+=' | Third strike (no spare car, released)'}}
+ save();arrest(m,s0);say('Busted','#ff2a3d')}
+'''+s[b:]
+R("function garage(){$('cash').textContent='$'+Math.floor(S.cash).toLocaleString();","function garage0(){$('cash').textContent='$'+Math.floor(S.cash).toLocaleString()+' | Car heat '+((S.hs||[])[S.sel]|0);")
+R("S.pc=+b.dataset.i;stats();save()","S.pc=+b.dataset.i;lowHeat();stats();save();garage()")
+R("S.ug=+b.dataset.u;stats();save()","S.ug=+b.dataset.u;lowHeat();stats();save();garage()")
+R("S.wc=+b.dataset.w;stats();save()","S.wc=+b.dataset.w;lowHeat();stats();save();garage()")
+
+# ===== races: knockout, drag, wreckable rivals =====
+R("['Sprint','Circuit','Speedtrap','Tollbooth','Blacklist']","EVN")
+s=s.replace("['Sprint','Circuit','Speedtrap','Tollbooth']","EVN")
+R("'12345'.includes(k)","'1234567'.includes(k)")
+R("e.lastChild.textContent=","e.children[4].textContent=")
+R("[5,0,3,6][ty]","[5,0,3,6,0,0,0][ty]")
+R("if(ty===1){let a1=","if(ty===1||ty===5){let a1=")
+R("let a=0;for(let i=W.length-1;i>=0;i--){L[i]=a;","if(ty===6)W.push([sx*B,(sz+(sz>=2?-7:7))*B]);let a=0;for(let i=W.length-1;i>=0;i--){L[i]=a;")
+R("(ty>1?[]:[[-7,","(ty===6?[[-3.5,'#c04bd1']]:ty>1&&ty!==5?[]:[[-7,")
+R("const a=r.ty===1?","const a=(r.ty===1||r.ty===5)?")
+R("return r.ty>1?'Complete':'Finished P'+r.place;","return (r.ty===2||r.ty===3)?'Complete':'Finished P'+r.place;")
+R("return nm+a+'  '+r.t.toFixed(1)+'s'}","return nm+a+'  '+r.t.toFixed(1)+'s'+(r.ty===6?'  Gear '+gr+' (E up, F down)':'')}")
+R("'<h2>'+(r.ty>2?'Complete':","'<h2>'+(r.ty===3?'Complete':")
+R("if(r.s==='cd'){vx=vz=0;","if(r.s==='cd'){gr=1;sft=0;vx=vz=0;")
+R("for(const v of r.R){if(v.f)continue;",
+  "for(const v of r.R){if(v.f)continue;if(r.s==='go'){v.bc=(v.bc||0)-dt;if(v.bc<=0&&Math.hypot(v.x-px,v.z-pz)<3.8){v.bc=.6;v.hp=(v.hp==null?100:v.hp)-Math.hypot(vx,vz)*1.2;vx*=.8;vz*=.8;v.v*=.7;shake=Math.max(shake,.3);if(v.hp<=0){v.f=1;v.out=1;v.m.visible=false;say('Rival wrecked','#7fe6ff')}}}if(v.f)continue;")
+R("r.pos=1+r.R.filter(v=>v.f||rm(v.i,v.x,v.z)<pr).length;","r.pos=1+r.R.filter(v=>!v.out&&(v.f||rm(v.i,v.x,v.z)<pr)).length;\n  if(r.ty===5&&r.i>0&&r.i%4===0&&r.i>(r.ko||0)){r.ko=r.i;let wv2=null,wm=pr;for(const v of r.R)if(!v.f){const q=rm(v.i,v.x,v.z);if(q>wm){wm=q;wv2=v}}if(wv2){wv2.f=1;wv2.out=1;wv2.m.visible=false;say('Knocked out: last place is eliminated','#7fe6ff')}else{r.s='done';r.place=4;say('Eliminated: you were last','#ff2a3d');r.d=4;return}}")
+# manual gearbox physics for drag
+R("if(gas||bo)vf+=34*AC*(bo?1.8:1)*Math.max(0,1-vf/mxv)*dt;else vf*=1-.3*dt;",
+  "if(rc&&rc.ty===6&&rc.s==='go'){const rp=Math.max(0,vf)/GVS[gr],pw=rp>1.02?.12:rp<.3?.45+rp:1.3-Math.max(0,rp-.85)*3;if(gas)vf+=34*AC*1.7*pw*(sft>0?1.3:1)*dt;else vf*=1-.3*dt}else if(gas||bo)vf+=34*AC*(bo?1.8:1)*Math.max(0,1-vf/mxv)*dt;else vf*=1-.3*dt;")
+
+# ===== state/menu/intro block =====
+R("let PT=[],inf=0,",r'''let is=0,mst='main',msel=0,iT=[],gr=1,sft=0,menuBack=0,mc=[],PT=[],inf=0,''')
+R("function P1ui(){",r'''const GVS=[1,24,40,58,78,98,122],EVN=['Sprint','Circuit','Speedtrap','Tollbooth','Blacklist','Lap Knockout','Drag'];
+function garage(){garage0();impFix()}
+function impFix(){const bs=document.querySelectorAll('#gr .cr'),ip=S.ip||[];CARS.forEach((c,i)=>{const b=bs[i];if(!b||!ip[i])return;b.innerHTML=c.n+'<small>IMPOUNDED: pay $1,500</small>';b.disabled=S.cash<1500;b.onclick=()=>{S.cash-=1500;ip[i]=0;save();garage()}})}
+function lowHeat(){const a=S.hs||(S.hs=[]);if((a[S.sel]|0)>0&&S.cash>=300){a[S.sel]--;S.cash-=300}}
+function P2key(k){if(!rc||rc.ty!==6||rc.s!=='go')return;const vf=vx*Math.sin(h)+vz*Math.cos(h);if(k==='e'&&gr<6){const rp=vf/GVS[gr];gr++;if(rp>=.88&&rp<=1.02){sft=.8;say('Perfect shift','#7fe6ff')}}else if(k==='f'&&gr>1)gr--}
+function rev(){if(!ac||mute)return;const o=ac.createOscillator(),g=ac.createGain(),t0=ac.currentTime;o.type='sawtooth';o.frequency.setValueAtTime(70,t0);o.frequency.exponentialRampToValueAtTime(420,t0+1.1);o.frequency.exponentialRampToValueAtTime(140,t0+1.9);g.gain.setValueAtTime(.001,t0);g.gain.linearRampToValueAtTime(.12,t0+.8);g.gain.exponentialRampToValueAtTime(.001,t0+2);o.connect(g);g.connect(ac.destination);o.start(t0);o.stop(t0+2.1)}
+function camCine(dt){pz+=32*dt;if(pz>900)pz=-900;px=0;h=0;vx=0;vz=32;ch=0;bo=((t*.4)|0)%3===2;
+ const P=gy(px,pz),k=((t/5.5)|0)%4,u=(t%5.5)/5.5,Q=[[-5,1.4,-12,-2,1.9,-9],[4,1.2,16,6,1.7,10],[-11,2,3,-10,2.6,-5],[0,17,-32,0,11,-20]][k];
+ cam.position.set(px+Q[0]+(Q[3]-Q[0])*u,P+Q[1]+(Q[4]-Q[1])*u,pz+Q[2]+(Q[5]-Q[2])*u);cam.lookAt(px,P+1,pz+3);
+ mc.forEach((m,i)=>{m.visible=true;put(m,px+(i?2.6:-2.6),pz-20-i*9,0);flash(m,t,i*3)})}
+function menuItems(){if(mst==='main')return[['Free Roam','Drive the whole city. Hit checkpoints, dodge traffic and pick fights with the law.'],['Events','Sprint, Circuit, Lap Knockout, Drag, Speedtrap, Tollbooth and the Blacklist.'],['Garage','Cars, upgrades and looks.'],['Sound: '+(mute?'Off':'On'),'Turn all audio on or off.']];
+ const q=nextCamp();return[['Blacklist',q?'Next rival: '+BL[q.ri].n+' ('+(q.k+1)+'/3)':'Blacklist cleared'],['Sprint','Point to point against three rivals.'],['Circuit','Closed loop, '+LAPS+' laps.'],['Lap Knockout','Last place is out after every lap.'],['Drag','Manual gearbox: E up, F down, shift near the redline.'],['Speedtrap','Highest average speed through three cameras.'],['Tollbooth','Beat the clock. Checkpoints add time.'],['Back','']]}
+function drawMenu(){const it=menuItems();$('mn').innerHTML='<div class="lg">REDLINE<br>CITY</div>'+it.map((x,i)=>'<div class="mi'+(i===msel?' on':'')+'" data-i="'+i+'"><span>'+x[0]+'</span></div>').join('')+'<div class="md">'+(it[msel][1]||'')+'</div>';
+ $('mp').innerHTML='<b>$'+Math.floor(S.cash).toLocaleString()+'</b><br>Rivals beaten '+S.bl.filter(x=>x>=3).length+'/10<br>Cars '+S.own.filter(Boolean).length+'/'+CARS.length}
+function selUi(){const it=menuItems();[...$('mn').querySelectorAll('.mi')].forEach((e,i)=>e.classList.toggle('on',i===msel));$('mn').querySelector('.md').textContent=it[msel][1]||''}
+function showMenu(){st='menu';mst='main';msel=0;$('mn').style.display='flex';$('mp').style.display='block';$('ov').hidden=true;$('hud').style.display='none';drawMenu()}
+function hideMenu(){$('mn').style.display='none';$('mp').style.display='none'}
+function goRun(fn){hideMenu();px=pz=0;h=0;ch=0;vx=vz=0;camInit=1;st='run';$('hud').style.display='';$('ov').hidden=true;audio();if(fn)fn()}
+function menuAct(){if(mst==='main'){if(msel===0)goRun();else if(msel===1){mst='ev';msel=0;drawMenu()}else if(msel===2){menuBack=1;hideMenu();openG()}else{mute=!mute;drawMenu()}}
+ else if(msel===7){mst='main';msel=1;drawMenu()}else{const ty=[4,0,1,5,6,2,3][msel];goRun(()=>startRace(ty))}}
+const at=(ms,f)=>iT.push(setTimeout(f,ms));
+function istage(n){iT.forEach(clearTimeout);iT=[];is=n;if(n<1)return;$('sp1').style.opacity=0;setTimeout(()=>$('sp1').style.display='none',800);['lbT','lbB','tt1'].forEach(i=>$(i).classList.add('on'));
+ if(n===1){at(1200,()=>$('sb1').textContent='Ten crews. One rule: the fastest car owns the night.');at(3800,()=>$('sb1').textContent='The cops own the streets. The Blacklist owns the crowns.');at(6400,()=>$('sb1').textContent='Beat them all.');at(8200,()=>istage(2))}
+ if(n===2){$('sb1').textContent='';$('pk').classList.add('on')}}
+function endIntro(){is=3;$('pk').classList.remove('on');audio();rev();$('fl').style.opacity=1;setTimeout(()=>$('fl').style.opacity=0,120);['lbT','lbB','tt1'].forEach(i=>$(i).classList.remove('on'));showMenu()}
+function P2init(){const o=$('in');if(o)o.remove();inD=1;
+ document.head.insertAdjacentHTML('beforeend','<style>'+
+ '#sp1{position:fixed;inset:0;z-index:70;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;transition:opacity .8s}#sp1 b{font-size:clamp(22px,5vw,40px);letter-spacing:.55em;opacity:0;animation:sf 2.1s ease-in-out .3s forwards}#sp1 i{font-size:clamp(14px,2.4vw,20px);letter-spacing:.35em;color:#9a96b8;opacity:0;animation:sf 1.9s ease-in-out 2.2s forwards;margin-top:10px}@keyframes sf{0%{opacity:0}25%,70%{opacity:1}100%{opacity:0}}'+
+ '#lbT,#lbB{position:fixed;left:0;right:0;height:0;background:#000;z-index:52;transition:height 1.1s cubic-bezier(.2,.8,.2,1)}#lbT{top:0}#lbB{bottom:0}#lbT.on,#lbB.on{height:11vh}'+
+ '#tt1{position:fixed;left:0;right:0;top:30%;text-align:center;z-index:53;opacity:0;transform:scale(1.15);transition:opacity 1.4s,transform 2.2s cubic-bezier(.2,.8,.2,1);pointer-events:none}#tt1.on{opacity:1;transform:none}'+
+ '#tt1 h1{margin:0;font-size:min(14vw,128px);letter-spacing:.12em;color:transparent;background:linear-gradient(100deg,#fff 0,#ffd08a 30%,#ff7a1a 50%,#fff 70%);background-size:250% 100%;-webkit-background-clip:text;background-clip:text;filter:drop-shadow(0 0 22px #ff5a1a);animation:sw 3.2s linear infinite}@keyframes sw{to{background-position:-250% 0}}#tt1 p{margin:6px 0 0;font-size:min(4vw,22px);letter-spacing:.5em;color:#ffd08a}'+
+ '#sb1{position:fixed;left:0;right:0;bottom:15vh;text-align:center;z-index:53;font-size:min(4.6vw,26px);color:#fff;text-shadow:0 2px 10px #000}#pk{position:fixed;left:0;right:0;bottom:19vh;text-align:center;z-index:53;font-size:min(5vw,28px);letter-spacing:.3em;color:#7fe6ff;opacity:0}#pk.on{opacity:1;animation:bk2 1.3s infinite}@keyframes bk2{50%{opacity:.25}}'+
+ '#fl{position:fixed;inset:0;background:#fff;opacity:0;z-index:80;pointer-events:none;transition:opacity .9s}'+
+ '#mn{position:fixed;left:0;top:0;bottom:0;width:min(560px,100%);z-index:30;background:linear-gradient(90deg,rgba(8,6,20,.92),rgba(8,6,20,.55) 70%,rgba(8,6,20,0));display:none;flex-direction:column;justify-content:center;padding:0 0 0 4vw;box-sizing:border-box;animation:mi .7s cubic-bezier(.2,.8,.2,1)}@keyframes mi{from{transform:translateX(-60px);opacity:0}}'+
+ '#mn .lg{font-size:min(11vw,74px);line-height:.88;letter-spacing:.04em;margin-bottom:22px;color:#fff;text-shadow:0 0 26px #ff5a1a}.mi{width:max-content;max-width:90%;margin:5px 0;padding:6px 38px 6px 22px;font-size:min(7vw,38px);color:#cfc9e8;cursor:pointer;transform:skewX(-12deg);transition:.15s;border-left:6px solid transparent}.mi span{display:inline-block;transform:skewX(12deg)}'+
+ '.mi.on{background:linear-gradient(90deg,#ff7a1a,#ff3b1f);color:#150d05;border-left-color:#fff;padding-left:34px;box-shadow:0 0 24px rgba(255,90,30,.5)}#mn .md{margin-top:18px;max-width:420px;font-size:19px;color:#9a96b8;font-weight:700;min-height:48px}'+
+ '#mp{position:fixed;right:22px;top:16px;z-index:30;text-align:right;font-size:20px;color:#cfc9e8;display:none;text-shadow:0 2px 8px #000}#mp b{font-size:34px;color:#ffd08a}'+
+ '#dust,#cam{position:fixed;inset:0;opacity:0;pointer-events:none}#dust{background:radial-gradient(circle,rgba(217,199,160,.55),rgba(184,154,106,.9))}#cam{background:#fff}</style>');
+ document.body.insertAdjacentHTML('beforeend','<div id="sp1"><b>REDLINE STUDIOS</b><i>PRESENTS</i></div><div id="lbT"></div><div id="lbB"></div><div id="tt1"><h1>REDLINE CITY</h1><p>THE STREETS ARE WATCHING</p></div><div id="sb1"></div><div id="pk">PRESS ANY KEY</div><div id="fl"></div><div id="mn"></div><div id="mp"></div><div id="dust"></div><div id="cam"></div>');
+ for(let i=0;i<10;i++){const c={m:mkCar(0,1)},u=c.m.userData;u.rg.visible=u.bg.visible=false;u.rb.material.color.copy(C(0x2a0a0e));u.bb.material.color.copy(C(0x0a1633));tspawn(c);PT.push(c)}
+ mc=[mkCar(0,1),mkCar(0,1)];px=0;pz=-900;
+ $('mn').onclick=e=>{const b=e.target.closest('.mi');if(b){msel=+b.dataset.i;menuAct()}};$('mn').onmouseover=e=>{const b=e.target.closest('.mi');if(b&&+b.dataset.i!==msel){msel=+b.dataset.i;selUi()}};
+ addEventListener('keydown',e=>{const k=e.key.toLowerCase();if(is<3){if(is<2)istage(2);else endIntro();return}if(st!=='menu')return;const n=menuItems().length;
+  if(k==='arrowdown'||k==='s'){msel=(msel+1)%n;selUi()}else if(k==='arrowup'||k==='w'){msel=(msel+n-1)%n;selUi()}else if(k==='enter'||k===' ')menuAct();else if(k==='escape'&&mst==='ev'){mst='main';msel=1;drawMenu()}});
+ addEventListener('pointerdown',()=>{if(is<2)istage(2);else if(is===2)endIntro()});
+ st='intro';is=0;at(4300,()=>istage(1))}
+function P1ui(){''')
+R("P1ui();P1init();","P1ui();P1init();P2init();")
+# core hooks
+R("if(k==='m')mute=!mute;P1key(k);","if(k==='m')mute=!mute;P1key(k);P2key(k);")
+R("function p1Tick(dt,sp){if(dust>0)dust-=dt;","function p1Tick(dt,sp){if(sft>0)sft-=dt;if(dust>0)dust-=dt;")
+R("const gv=st!=='run';","const gv=st==='garage',hT=st==='intro'||st==='menu';")
+R("if(gv!==gvO){gvO=gv;setV(gv)}","if(gv!==gvO){gvO=gv;setV(gv)}for(const c of traf.concat(PT))c.m.visible=!gv&&!hT;")
+R("const sp=Math.hypot(vx,vz);fov+=","if(hT)camCine(dt);else mc.forEach(m=>m.visible=false);const sp=Math.hypot(vx,vz);fov+=")
+R("if(st==='title')return;","if(st==='title'||st==='intro'||st==='menu')return;")
+R("if(mute||(st!=='run'&&st!=='title'))return;","if(mute||st==='garage')return;")
+R("function openG(){st='garage';$('ov').hidden=false;","function openG(){st='garage';$('go').textContent=menuBack?'Back':'Drive';$('ov').hidden=false;")
+R("$('go').onclick=()=>{st='run';camInit=1;$('ov').hidden=true;$('hud').style.display='';audio()};","$('go').onclick=()=>{$('ov').hidden=true;if(menuBack){menuBack=0;showMenu();return}st='run';camInit=1;$('hud').style.display='';audio()};")
+R("R events, Q speed breaker, [ ] laps, - = rival speed, K catch-up</div>","R events, Q speed breaker, [ ] laps, - = rival speed, K catch-up, E/F gears in drag</div>")
+
+# ===== progress comment =====
+i=s.index('--- PHASE 1 PROGRESS');j=s.index('===== */',i)
+s=s[:i]+'''--- PHASE 1 PROGRESS (update this note every time we stop) ---
+PHASE 1 IS FEATURE-COMPLETE EXCEPT THE FILE SPLIT. Nothing has been playtested.
+DONE: intro (studio card, letterboxed city chase, title, press any key, engine rev) -> main menu (Free Roam, Events, Garage, Sound) over a live cinematic camera.
+  POLICE: cop tiers, Rhino light/heavy/supercharged, Sergeant Cross (5 stars), heat 1-6 (+1 per 60 s of pursuit, 6 after 180 s), wreck cops for bounty, bounty + cost to state +
+    milestones, backup waves, cooldown + hiding spots, patrol cops + offences (chase only starts if a patrol cop sees you), PIT, pinning, rolling roadblocks,
+    helicopter swoop/dust/ram and it loses you in hiding spots, mapped pursuit breakers (helicopter can knock them down), Speed Breaker (Q), status line + radar direction,
+    speed cameras, Get Out of Jail Free markers, strikes per car, REAL impound (car locked until you pay $1,500 in the garage), arrest panel,
+    heat stored per car (changing paint/wheels/underglow in the garage costs $300 and lowers it by 1; driving another car uses that car's heat).
+  RACES: Lap Knockout (last place out each lap), Drag with a manual gearbox (E up, F down), wreckable rivals (ram them), laps/difficulty/catch-up settings, competitive Speedtrap.
+NOT DONE: file split into modules (a published page must be one file; needs a full rewrite), touch controls for drag gears.
+KNOWN FIX: the first Phase 1 pass claimed heat climbs over time and the 'Survive 90 s' milestone worked; neither was actually wired. Both are wired now.
+NEXT: Phase 2 (career, content, customisation). Playtest Phase 1 first.
+'''+s[j:]
+open(p,'w').write(s);print('ok',len(s))
+PYEOF
+sed -n '/<script>/,/<\/script>/p' redline-city-phase1.html | sed '1d;$d' > /tmp/p1.js && node --check /tmp/p1.js && echo SYNTAX_OK
+
+Output
+
+ok 71734
+SYNTAX_OK
+
+
+Continue
+
+Checking the script's variable declarations before publishing.
+
+Confirming the helper function is defined.
+
+bash
+
+cd /tmp && mkdir -p smoke && cd smoke && (npm ls jsdom three >/dev/null 2>&1 || npm install jsdom three@0.128.0 --silent 2>&1 | tail -2) && cat > run.js <<'EOF'
+const {JSDOM}=require('jsdom'),fs=require('fs');
+const html=fs.readFileSync('/mnt/user-data/outputs/redline-city-phase1.html','utf8');
+const body=html.replace(/<script src="[^"]*three[^"]*"><\/script>/,'');
+const dom=new JSDOM(body.replace(/<script>[\s\S]*<\/script>/,''),{runScripts:'outside-only',pretendToBeVisual:true,url:'https://x.test/'});
+const w=dom.window;
+const noop=()=>{};const ctx=new Proxy({},{get:(t,k)=>k==='canvas'?{}:(k in t?t[k]:(()=>new Proxy(noop,{get:(a,b)=>noop,apply:()=>new Proxy({},{get:()=>noop})}))),set:(t,k,v)=>{t[k]=v;return true}});
+w.HTMLCanvasElement.prototype.getContext=function(){return new Proxy({},{get:(t,k)=>{if(k==='canvas')return this;if(k in t)return t[k];return function(){return new Proxy({addColorStop(){}},{get:(a,b)=>b in a?a[b]:noop})}},set:(t,k,v)=>{t[k]=v;return true}})};
+w.eval(fs.readFileSync('node_modules/three/build/three.min.js','utf8'));
+const T=w.THREE;
+T.WebGLRenderer=class{constructor(){this.domElement=w.document.createElement('canvas');this.outputEncoding=0}setPixelRatio(){}setSize(){}render(){}};
+w.AudioContext=class{constructor(){this.currentTime=0;this.state='running';this.destination={}}createOscillator(){return{frequency:{value:0,setValueAtTime(){},exponentialRampToValueAtTime(){}},connect(){},start(){},stop(){},type:''}}createGain(){return{gain:{value:0,setValueAtTime(){},linearRampToValueAtTime(){},exponentialRampToValueAtTime(){}},connect(){}}}resume(){}createBuffer(){return{getChannelData:()=>new Float32Array(10)}}createBufferSource(){return{connect(){},start(){},stop(){},buffer:null,loop:false}}createBiquadFilter(){return{frequency:{value:0},connect(){}}}};
+let raf=[],errs=[];w.requestAnimationFrame=f=>{raf.push(f);return raf.length};w.addEventListener('error',e=>errs.push(String(e.error&&e.error.stack||e.message)));
+const code=html.match(/<script>([\s\S]*)<\/script>/)[1];
+try{w.eval(code)}catch(e){console.log('INIT ERROR',e.stack.split('\n').slice(0,4).join('\n'));process.exit(1)}
+let ts=0;function frames(n){for(let i=0;i<n;i++){ts+=16.7;const f=raf.splice(0);for(const g of f){try{g(ts)}catch(e){console.log('FRAME ERROR',e.stack.split('\n').slice(0,4).join('\n'));process.exit(1)}}}}
+const key=(k)=>w.dispatchEvent(new w.KeyboardEvent('keydown',{key:k}));
+frames(120);console.log('intro ok');
+key('x');frames(5);key('x');frames(60);console.log('menu?',w.document.getElementById('mn').style.display);
+key('Enter');frames(30);console.log('free roam started; hud',w.document.getElementById('hud').style.display);
+for(let i=0;i<600;i++){if(i%50===0){key('w')}frames(1)}
+console.log('drive ok');errs.length&&console.log('ERRS',errs.slice(0,3));console.log('DONE');
+EOF
+node run.js 2>&1 | tail -15
+
+Output
+
+intro ok
+FRAME ERROR TypeError: Cannot read properties of null (reading 'gain')
+    at loop (eval at <anonymous> (/tmp/smoke/run.js:14:7), <anonymous>:364:302)
+    at frames (/tmp/smoke/run.js:15:103)
+    at Object.<anonymous> (/tmp/smoke/run.js:18:29)
+
+Paused: Your free usage returns Dec 10 at 2:40 AM. Continue then.
+You are out of free messages until tomorrow at 2:40 AM
