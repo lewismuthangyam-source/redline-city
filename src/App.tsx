@@ -7,13 +7,17 @@ import { FinaleOverlay } from './components/FinaleOverlay';
 import { GarageOverlay } from './components/GarageOverlay';
 import { HudOverlay } from './components/HudOverlay';
 import { IntroOverlay } from './components/IntroOverlay';
+import { LoadingOverlay } from './components/LoadingOverlay';
 import { MainMenu } from './components/MainMenu';
 import { MarkerPickerModal } from './components/MarkerPickerModal';
 import { PauseModal } from './components/PauseModal';
+import { PhotoModeOverlay } from './components/PhotoModeOverlay';
 import { PrologueOverlay } from './components/PrologueOverlay';
 import { RapSheetOverlay } from './components/RapSheetOverlay';
 import { WorldMapOverlay } from './components/WorldMapOverlay';
+import type { AssetLoadProgress } from './game/assets';
 import { RedlineEngine } from './game/engine';
+import { buildPhotoFilterCss } from './game/rules';
 import type { HudSnapshot } from './game/types';
 
 export default function App() {
@@ -21,6 +25,18 @@ export default function App() {
   const engineRef = useRef<RedlineEngine | null>(null);
   const [snap, setSnap] = useState<HudSnapshot | null>(null);
   const [eventsOpen, setEventsOpen] = useState(false);
+  const [loadProgress, setLoadProgress] = useState<AssetLoadProgress>({
+    done: false,
+    ratio: 0.02,
+    loadedCount: 0,
+    totalCount: 0,
+    currentLabel: 'Initializing renderer...',
+    loadedIds: [],
+    failedIds: [],
+    meshoptReady: false,
+    dracoConfigured: false,
+    ktx2Configured: false,
+  });
 
   useEffect(() => {
     const el = mountRef.current;
@@ -29,6 +45,9 @@ export default function App() {
       setSnap(next);
     });
     engineRef.current = engine;
+    void engine.loadAssets((p) => {
+      setLoadProgress(p);
+    });
     return () => {
       engine.dispose();
       engineRef.current = null;
@@ -46,6 +65,7 @@ export default function App() {
 
   const screen = snap?.screen;
   const raceActive = snap?.raceActive ?? false;
+  const eventsKey = snap?.settings.keyBindings.events ?? 'r';
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -58,14 +78,14 @@ export default function App() {
       ) {
         return;
       }
-      const k = e.key.toLowerCase();
-      if (screen === 'playing' && !raceActive && k === 'r') {
+      const k = e.key === ' ' ? ' ' : e.key.toLowerCase();
+      if (screen === 'playing' && !raceActive && k === eventsKey) {
         setEventsOpen((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [screen, raceActive]);
+  }, [screen, raceActive, eventsKey]);
 
   const engine = engineRef.current;
   const hudAlpha = snap?.save.hudOpacity ?? 0.65;
@@ -77,7 +97,17 @@ export default function App() {
       className="relative w-full h-full overflow-hidden bg-[#090b10]"
     >
       {/* Isolated WebGL canvas container */}
-      <div ref={mountRef} className="fixed inset-0" />
+      <div
+        ref={mountRef}
+        className="fixed inset-0"
+        style={
+          snap?.screen === 'photomode' && snap.photoMode
+            ? { filter: buildPhotoFilterCss(snap.photoMode) }
+            : undefined
+        }
+      />
+
+      {!loadProgress.done && <LoadingOverlay progress={loadProgress} />}
 
       {/* Warm golden-hour atmospheric tint strictly underneath HUD & menus */}
       {snap && snap.screen !== 'garage' && snap.sunsetTintAlpha > 0.002 && (
@@ -97,7 +127,9 @@ export default function App() {
           stage={snap.introStage}
           subtitle={snap.introSubtitle}
           flashOpacity={snap.flashOpacity}
+          needsModeChoice={!snap.save.modeChosen}
           onAdvance={() => engine.advanceIntro()}
+          onChooseMode={(mode) => engine.chooseGameMode(mode)}
         />
       )}
 
@@ -141,7 +173,11 @@ export default function App() {
           onSetTuning={(k, v) => engine.setTuning(k, v)}
           onSetVisualPart={(k, v) => engine.setVisualPart(k, v)}
           onSetPaint={(idx) => engine.setPaint(idx)}
+          onSetPaintColor={(hex, reduceHeat) => engine.setPaintColor(hex, reduceHeat)}
+          onSetPaintFinish={(finish) => engine.setPaintFinish(finish)}
+          onSetRimSize={(size) => engine.setRimSize(size)}
           onSetWheelStyle={(idx) => engine.setWheelStyle(idx)}
+          onSetUnderglow={(idx) => engine.setUnderglow(idx)}
           onExit={() => engine.exitGarage()}
         />
       )}
@@ -149,13 +185,14 @@ export default function App() {
       {snap && engine && snap.screen === 'worldmap' && (
         <WorldMapOverlay
           snap={snap}
-          onSetGps={(t) => engine.setGpsTarget(t, !!t)}
+          onSetGps={(t, closeMap = false) => engine.setGpsTarget(t, closeMap)}
           onDriveToPlace={(p) => {
             engine.startFreeRoam({ x: p.x, z: p.z });
             engine.openGarage(false, p.kind);
           }}
           onDriveToCoords={(x, z) => engine.startFreeRoam({ x, z })}
           onStartNamedRoute={(routeId) => engine.startNamedRoute(routeId)}
+          onStartBlacklistEvent={() => engine.startBlacklistEvent()}
           onClose={() => engine.closeOverlay()}
         />
       )}
@@ -228,6 +265,10 @@ export default function App() {
           onOpenRapSheet={() => engine.openScreen('rapsheet', 'paused')}
           onMainMenu={() => engine.returnToMainMenu()}
         />
+      )}
+
+      {snap && engine && snap.screen === 'photomode' && snap.photoMode && (
+        <PhotoModeOverlay snap={snap} engine={engine} />
       )}
 
       {snap && engine && <DebugOverlay snap={snap} engine={engine} />}

@@ -6,3 +6,8 @@ coverage/
 *.log
 .env*
 !.env.example
+.playwright-cli/
+v5-*.png
+v5b-*.png
+screenshot-*.png
+tmp-*.png

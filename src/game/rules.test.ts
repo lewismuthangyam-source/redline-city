@@ -9,8 +9,14 @@ import {
   DISTRICT_TRACKS,
   LANDMARKS,
   NAMED_ROUTES,
+  PAINT_FINISH_ORDER,
+  PAINT_FINISH_SPECS,
+  PAINT_SWATCHES,
+  PHOTO_FILTER_PRESETS,
+  RIM_SIZE_OPTIONS,
   SAFEHOUSE_TRACKS,
   SKYWAY_Y,
+  UNDERGLOW_SWATCHES,
 } from './constants';
 import {
   boroughAt,
@@ -22,28 +28,93 @@ import {
   isUnderBridge,
 } from './terrain';
 import {
+  SAVE_VERSION,
+  DRAG_BLOWUP_LIMIT_SEC,
+  DRAG_LANE_OFFSETS,
   applyPickedMarker,
+  buildPhotoFilterCss,
+  cloneCarBuild,
   computeAutoTransmission,
+  computeCameraProfile,
   computeCarStats,
+  computeClampedRimRadius,
   computeDragAccelFactor,
+  computeDriftMedalTargets,
+  computeDriftStep,
+  computeManualTransmission,
   computeSpeedtrapPlace,
+  computeSpikeStripLayout,
   createDefaultSave,
+  evaluateDriftResult,
   evaluateGearShift,
   evaluateHeatEscalation,
   evaluateRivalGate,
   generateBlacklistMarkers,
+  getCarBuild,
   getCarClassTier,
   getCarUnlockText,
   getEffectiveUnlockedBoroughs,
   getRhinoTier,
   getUnlockedBoroughCount,
+  hexToHsv,
+  hexToRgb,
+  hsvToHex,
   isCarSelectable,
   isRivalChallengeReady,
   nextBlacklistChallenge,
+  rankSpeedtrapEntrants,
+  rgbToHex,
   normalizeSaveState,
   reduceHeatOnVisualChange,
   resolveBustedOutcome,
+  stepDragRedlineTimer,
 } from './rules';
+import {
+  CAMERA_VIEW_ORDER,
+  DEFAULT_KEY_BINDINGS,
+  GRAPHICS_PRESET_SPECS,
+  KEY_ACTION_META,
+  QUALITY_PRESET_ORDER,
+  SETTINGS_STORAGE_KEY,
+  applyGraphicsPresetToSettings,
+  applyKeyRebind,
+  clampExposure,
+  clampRenderScale,
+  computeMirrorViewport,
+  computeSpeedRadialBlur,
+  createDefaultSettings,
+  cycleCameraView,
+  isMirrorEnabledForPreset,
+  resolveAaMode,
+  resolveTextureAnisotropy,
+  detectKeyConflict,
+  formatKeyLabel,
+  getEnvRefreshIntervalSec,
+  normalizeKeyBindings,
+  normalizeSettings,
+} from './settings';
+import {
+  computeWeightedAssetProgress,
+  normalizeAssetManifest,
+  resolveAssetUrl,
+} from './assets';
+import {
+  WORLD_SURFACE_DESCRIPTORS,
+  computeSunGlareFactor,
+  getBuildingDetailBudget,
+  getHorizonHazeStrength,
+  getShadowPresetConfig,
+  getSunGlareStrength,
+  resolveExternalSurfaceUrls,
+} from './worldMaterials';
+import {
+  exportSaveToJson,
+  formatDesktopSaveFilePath,
+  getExportSaveFilename,
+  validateAndMigrateImportedSave,
+} from './save';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   MUSIC_DUCK_GAIN,
   MUSIC_IDB_MAX_BYTES,
@@ -183,7 +254,12 @@ test('Save normalization, tuning tradeoffs, borough unlocks, and 15-rival gates'
   assert.equal(migrated.challengesDone.length, CHALLENGES.length);
   assert.equal(migrated.mk, 3);
 
-  const baseStats = computeCarStats({ ...migrated, tuning: { rideHeight: 0, aero: 0, nitrousMix: 0 } });
+  const baseBuild = cloneCarBuild(getCarBuild(migrated));
+  baseBuild.tuning = { rideHeight: 0, aero: 0, nitrousMix: 0 };
+  const baseStats = computeCarStats({
+    ...migrated,
+    carBuilds: { ...migrated.carBuilds, [CARS[migrated.sel].id]: baseBuild },
+  });
   const tunedStats = computeCarStats(migrated);
   assert.ok(tunedStats.hd > baseStats.hd);
   assert.ok(tunedStats.mv < baseStats.mv);
@@ -229,6 +305,7 @@ import {
   isInsideTunnel,
   isMajorSignalIntersection,
   nextRoadGraphTarget,
+  pickNamedRouteForMode,
   resolveCarToCarCollision,
   resolveCircleBoxImpulse,
   stepVerticalSurface,
@@ -857,6 +934,7 @@ import {
   clearLoftedHullCache,
   getLoftedHull,
   normalizeBodyType,
+  validateLoftedHullPack,
 } from './hullLoft';
 
 test('Data-driven lofted hulls cover all body types, carve real wheel-arch cutouts, cache lazily, and hit LOD0 tri targets', () => {
@@ -953,10 +1031,12 @@ test('V5: 38-car roster integrity, all 15 engine profiles, Open World / Open Gar
     assert.ok(enginesUsed.has(eng), `Engine profile ${eng} missing from CARS roster`);
   }
 
-  // 3. Fresh save defaults to openWorld=true & openGarage=true; toggling openGarage switches 38/38 <-> 6/38
+  // 3. Fresh save defaults to openWorld=false & openGarage=false (Career default); toggling openGarage switches 38/38 <-> 6/38
   const fresh = createDefaultSave();
-  assert.equal(fresh.openWorld, true);
-  assert.equal(fresh.openGarage, true);
+  assert.equal(fresh.version, SAVE_VERSION);
+  assert.equal(fresh.openWorld, false);
+  assert.equal(fresh.openGarage, false);
+  assert.equal(fresh.modeChosen, false);
   assert.equal(fresh.own.filter(Boolean).length, 1);
 
   const openSelectable = CARS.filter((_c, idx) => isCarSelectable(fresh, idx, true)).length;
@@ -983,7 +1063,7 @@ test('V5: 38-car roster integrity, all 15 engine profiles, Open World / Open Gar
   assert.equal(getEffectiveUnlockedBoroughs(fresh, true, false), 4);
   assert.equal(getEffectiveUnlockedBoroughs(fresh, false, false), 1);
 
-  // 5. Legacy 24-car save migration pads own/sk/ip/hs cleanly to 38 and defaults openWorld/openGarage to true
+  // 5. Legacy 24-car save migration pads own/sk/ip/hs cleanly to 38 and preserves pre-V5 rc3 default open flags
   const legacy24Save = normalizeSaveState({
     cash: 12000,
     own: [1, 1, ...new Array(22).fill(0)],
@@ -1000,6 +1080,7 @@ test('V5: 38-car roster integrity, all 15 engine profiles, Open World / Open Gar
   assert.equal(legacy24Save.own[24], 0);
   assert.equal(legacy24Save.openWorld, true);
   assert.equal(legacy24Save.openGarage, true);
+  assert.equal(legacy24Save.modeChosen, true);
 });
 
 test('V6: My Music shuffle-without-repeat queue, history, and sequential toggle', () => {
@@ -1351,4 +1432,1419 @@ test('V9a: Raised curbs and sidewalks follow groundHeight on hills, stay open at
       `Curb vertex (${x.toFixed(1)}, ${z.toFixed(1)}) must not block Skyway ramp`,
     );
   }
+});
+
+import * as THREE from 'three';
+import {
+  type CarMeshUserData,
+  DistantVehicleInstancer,
+  animateCarWheels,
+  applyHullDamageDeform,
+  createCarGroup,
+  createSharedMaterials,
+  disposeCarGroup,
+  flashCopLights,
+  selectNearestShadowCasterIndices,
+  setCarCastShadow,
+  updateCarLights,
+  updateVehicleLod,
+} from './meshes';
+
+test('V9b: Merged vehicle LOD draw-call budgets, wheels/lights/badges/damage, shadow caps, and distant LOD2 instancing', () => {
+  // Pure shadow selector check: caps to nearest 4 within 65m
+  const chosen = selectNearestShadowCasterIndices(
+    [80 * 80, 12 * 12, 40 * 40, 22 * 22, 5 * 5, 64 * 64, 15 * 15],
+    4,
+    65 * 65,
+  );
+  assert.deepEqual([...chosen].sort((a, b) => a - b), [1, 3, 4, 6]);
+  assert.equal(selectNearestShadowCasterIndices([5 * 5, 10 * 10], 0, 65 * 65).size, 0);
+
+  // Minimal canvas/document shim for headless Node Three.js car builder verification
+  const gAny = globalThis as unknown as { document?: unknown };
+  const prevDoc = gAny.document;
+  const noop = () => {};
+  const fakeCtx = new Proxy(
+    {
+      fillStyle: '#000',
+      strokeStyle: '#000',
+      lineWidth: 1,
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+      globalAlpha: 1,
+      createLinearGradient: () => ({ addColorStop: noop }),
+      createRadialGradient: () => ({ addColorStop: noop }),
+      createPattern: () => null,
+      measureText: () => ({ width: 10 }),
+      getImageData: () => ({ data: new Uint8ClampedArray(16) }),
+    },
+    {
+      get(target, prop) {
+        if (prop in target) return (target as Record<string | symbol, unknown>)[prop];
+        return noop;
+      },
+    },
+  );
+  if (!prevDoc) {
+    gAny.document = {
+      createElement: () => ({
+        width: 256,
+        height: 256,
+        getContext: () => fakeCtx,
+      }),
+    };
+  }
+
+  try {
+    const scene = new THREE.Scene();
+    const mats = createSharedMaterials();
+
+    // Test player hero car with full customization, traffic body variants, and cop car
+    const specs = [
+      {
+        label: 'player-hero',
+        kind: 'player' as const,
+        color: 0xd93829,
+        opts: {
+          carId: 'valken-v10r',
+          brandId: 'valken',
+          silhouette: 'exotic' as const,
+          bodyScale: [2.08, 0.6, 4.5] as [number, number, number],
+          visuals: { bodyKit: 2, spoiler: 3, hood: 2, roofScoop: 1, vinyl: 2, decal: 2, rimColor: 1, tint: 1 },
+          quality: 'high' as const,
+        },
+      },
+      {
+        label: 'traffic-coupe',
+        kind: 'traffic' as const,
+        color: 0x3a6ea5,
+        opts: { silhouette: 'coupe' as const, quality: 'medium' as const },
+      },
+      {
+        label: 'traffic-suv',
+        kind: 'traffic' as const,
+        color: 0x445566,
+        opts: { silhouette: 'suv' as const, bodyScale: [2.1, 0.92, 4.7] as [number, number, number], quality: 'medium' as const },
+      },
+      {
+        label: 'traffic-truck',
+        kind: 'traffic' as const,
+        color: 0xe6eaf0,
+        opts: { silhouette: 'truck' as const, bodyScale: [2.35, 1.05, 6.2] as [number, number, number], hasCargoBox: true, quality: 'medium' as const },
+      },
+      {
+        label: 'traffic-bus',
+        kind: 'traffic' as const,
+        color: 0xebb12c,
+        opts: { silhouette: 'bus' as const, bodyScale: [2.42, 1.32, 8.2] as [number, number, number], isBus: true, quality: 'medium' as const },
+      },
+      {
+        label: 'cop-civic',
+        kind: 'cop' as const,
+        color: 0x14171f,
+        opts: { copVariant: 'civic' as const, silhouette: 'sedan' as const, quality: 'high' as const },
+      },
+    ];
+
+    for (const entry of specs) {
+      const car = createCarGroup(scene, mats, entry.color, entry.kind, entry.opts);
+      const ud = car.userData as CarMeshUserData;
+      assert.ok(ud.lodDrawCounts, `${entry.label}: missing lodDrawCounts`);
+      assert.ok(ud.lodDrawCounts[0] <= 12, `${entry.label}: LOD0 draw calls ${ud.lodDrawCounts[0]} > 12`);
+      assert.ok(ud.lodDrawCounts[1] <= 5, `${entry.label}: LOD1 draw calls ${ud.lodDrawCounts[1]} > 5`);
+      assert.ok(ud.lodDrawCounts[2] <= 2, `${entry.label}: LOD2 draw calls ${ud.lodDrawCounts[2]} > 2`);
+      assert.equal(ud.wheels.length, 4, `${entry.label}: expected 4 wheel meshes`);
+      assert.equal(ud.frontKnuckles?.length ?? 0, 2, `${entry.label}: expected 2 front knuckles`);
+      assert.equal(ud.headlightsForward, true, `${entry.label}: headlights must face +Z`);
+      assert.equal(ud.hasSculptedHull, true, `${entry.label}: sculpted hull required`);
+
+      if (entry.kind === 'player') {
+        assert.equal(ud.badgeCount, 6, 'Hero car must preserve 6 brand emblems (front, rear, 4 wheel caps)');
+
+        // Wheel spin & steer
+        const prevRoll = ud.wheels[0].rotation.x;
+        animateCarWheels(car, 0.35, 0.28);
+        assert.ok(Math.abs(ud.wheels[0].rotation.x - (prevRoll + 0.35)) < 1e-6);
+        assert.ok(Math.abs(ud.frontKnuckles![0].rotation.y - 0.28) < 1e-6);
+
+        // Brake / reverse / turn-signal channel updates on merged lights DataTexture
+        updateCarLights(car, true, false, true, true, true, false, false, 0.0, 0.85);
+        assert.ok(ud.lightData, 'Expected merged light DataTexture buffer');
+        assert.equal(ud.lightData[4], 0xff, 'Brake light channel red byte');
+        assert.equal(ud.lightData[8], 0xf6, 'Reverse channel lit white-blue');
+        assert.equal(ud.lightData[12], 0xff, 'Left indicator channel lit amber');
+        assert.equal(ud.lightData[16], 0x3a, 'Right indicator channel dim');
+
+        // Shadow casting toggle
+        setCarCastShadow(car, true);
+        assert.ok((ud.shadowCasters?.length ?? 0) > 0 && ud.shadowCasters!.every((m) => m.castShadow));
+        setCarCastShadow(car, false);
+        assert.ok(ud.shadowCasters!.every((m) => !m.castShadow));
+
+        // Hull damage deformation preserves mutable vertex buffer
+        assert.ok(ud.hullMesh && ud.baseHullGeo);
+        applyHullDamageDeform(ud.hullMesh, ud.baseHullGeo, 35, 1);
+        assert.ok(ud.hullMesh.geometry !== ud.baseHullGeo, 'Damage deformation should swap to deformed geometry');
+      }
+
+      if (entry.kind === 'cop') {
+        flashCopLights(car, 0.125, 0); // ((0.125*8)|0)%2 === 1 -> red active
+        assert.equal(ud.lightData?.[20], 0xff, 'Cop red strobe channel active');
+        assert.equal(ud.lightData?.[24], 0x0a, 'Cop blue strobe channel dim during red phase');
+      }
+
+      // LOD transitions
+      updateVehicleLod(car, 100 * 100, 'medium', false);
+      assert.equal(ud.currentLod, 1);
+      updateVehicleLod(car, 200 * 200, 'medium', false);
+      assert.equal(ud.currentLod, 2);
+      disposeCarGroup(scene, car, mats);
+    }
+
+    // Distant LOD2 Instancer: 30 cars across 5 body types -> ~6-7 draw calls total
+    const instancer = new DistantVehicleInstancer(scene, mats.glowTex);
+    const camQuat = new THREE.Quaternion();
+    const silhouettes = ['coupe', 'sedan', 'suv', 'pickup', 'truck'] as const;
+    instancer.beginFrame();
+    for (let i = 0; i < 30; i++) {
+      instancer.addCar(
+        {
+          x: i * 18,
+          y: 0,
+          z: 220,
+          heading: (i % 4) * (Math.PI / 2),
+          silhouette: silhouettes[i % silhouettes.length],
+          bw: 2.0,
+          bh: 0.72,
+          bl: 4.4,
+          colorHex: 0x3366aa,
+          headlights: true,
+          braking: i % 3 === 0,
+          leftInd: i % 5 === 0,
+        },
+        camQuat,
+        0.0,
+        1.0,
+      );
+    }
+    const committed = instancer.commit();
+    const stats = instancer.getActiveStats();
+    assert.equal(committed, 30);
+    assert.equal(stats.cars, 30);
+    assert.ok(stats.drawCalls <= silhouettes.length + 2, `Expected <= 7 instanced calls for 30 cars, got ${stats.drawCalls}`);
+    instancer.dispose();
+  } finally {
+    if (!prevDoc) delete gAny.document;
+  }
+});
+
+import { getLod2LoftedHull } from './hullLoft';
+import {
+  ALL_STREET_PROP_KINDS,
+  SMALL_STREET_PROP_KINDS,
+  STREET_PROP_MAX_DRAW_CALLS,
+  STREET_PROP_MAX_TRIS_MEDIUM,
+  buildStreetPropPlacements,
+  getEffectiveVehicleCullDist,
+  getLod2SilhouetteTriCount,
+} from './meshes';
+
+test('V9c Part A: LOD2 sits cleanly within 300-500 tris per silhouette and culls past fogFar', () => {
+  const silhouettes = [
+    'coupe',
+    'sedan',
+    'hatch',
+    'muscle',
+    'gt',
+    'exotic',
+    'suv',
+    'pickup',
+    'van',
+    'truck',
+    'bus',
+  ] as const;
+
+  for (const sil of silhouettes) {
+    const pack = getLod2LoftedHull(sil);
+    const totalLod2Tris = getLod2SilhouetteTriCount(sil);
+    assert.ok(
+      totalLod2Tris >= 300 && totalLod2Tris <= 500,
+      `${sil} LOD2 tris ${totalLod2Tris} must be within 300-500`,
+    );
+    assert.ok(pack.hullTris >= 300 && pack.hullTris <= 450, `${sil} hull tris=${pack.hullTris}`);
+  }
+
+  // Distance culling respects fogFar (night fog=520m, garage fog=120m, base=300m)
+  assert.equal(getEffectiveVehicleCullDist('medium', 520), 300);
+  assert.equal(getEffectiveVehicleCullDist('medium', 180), 180);
+  assert.ok(Math.abs(getEffectiveVehicleCullDist('low', 260) - 246) < 1e-6);
+  assert.equal(getEffectiveVehicleCullDist('low', 180), 180);
+
+  const gAny = globalThis as unknown as { document?: unknown };
+  const prevDoc = gAny.document;
+  const noop = () => {};
+  const fakeCtx = new Proxy(
+    { fillStyle: '#000', strokeStyle: '#000', lineWidth: 1, font: '', createLinearGradient: () => ({ addColorStop: noop }), createRadialGradient: () => ({ addColorStop: noop }), createPattern: () => null, measureText: () => ({ width: 10 }), getImageData: () => ({ data: new Uint8ClampedArray(16) }) },
+    { get: (t, p) => (p in t ? (t as Record<string | symbol, unknown>)[p] : noop) },
+  );
+  if (!prevDoc) {
+    gAny.document = { createElement: () => ({ width: 128, height: 128, getContext: () => fakeCtx }) };
+  }
+  try {
+    const scene = new THREE.Scene();
+    const mats = createSharedMaterials();
+    const car = createCarGroup(scene, mats, 0x336699, 'traffic', { silhouette: 'sedan', quality: 'medium' });
+    const ud = car.userData as CarMeshUserData;
+    assert.ok(ud.lodTris && ud.lodTris[2] >= 300 && ud.lodTris[2] <= 500, `createCarGroup LOD2=${ud.lodTris?.[2]}`);
+
+    // Inside fogFar (210 <= 240): visible LOD2; beyond fogFar (250 > 240): culled
+    assert.ok(updateVehicleLod(car, 210 * 210, 'medium', false, 240) <= 500);
+    assert.equal(car.visible, true);
+    assert.equal(ud.currentLod, 2);
+
+    assert.equal(updateVehicleLod(car, 250 * 250, 'medium', false, 240), 0);
+    assert.equal(car.visible, false);
+    assert.equal(ud.currentLod, -1);
+
+    disposeCarGroup(scene, car, mats);
+  } finally {
+    if (!prevDoc) delete gAny.document;
+  }
+});
+
+test('V9c Part B: Deterministic seeded street props track groundHeight on hills, avoid lanes/crosswalks, weight by district, and obey budgets', () => {
+  assert.equal(STREET_PROP_MAX_DRAW_CALLS, 12);
+  assert.equal(STREET_PROP_MAX_TRIS_MEDIUM, 20000);
+
+  // 1. Deterministic placement & budgets across all districts on medium
+  const sampleDistricts = [
+    { name: 'Downtown', bi: 0, bj: 0 },
+    { name: 'Midtown', bi: 4, bj: 0 },
+    { name: 'Industrial', bi: 6, bj: 0 },
+    { name: 'Suburbs', bi: -6, bj: 0 },
+    { name: 'Park', bi: 7, bj: 5 },
+    { name: 'Harbor', bi: 1, bj: 10 },
+  ] as const;
+
+  const builtByName: Record<string, ReturnType<typeof buildStreetPropPlacements>> = {};
+  for (const d of sampleDistricts) {
+    const first = buildStreetPropPlacements(d.bi, d.bj, 'medium', 2);
+    const repeat = buildStreetPropPlacements(d.bi, d.bj, 'medium', 2);
+    assert.deepEqual(first, repeat, `${d.name} placements must be deterministic`);
+    assert.ok(first.drawCalls > 0 && first.drawCalls <= STREET_PROP_MAX_DRAW_CALLS, `${d.name} calls=${first.drawCalls}`);
+    assert.ok(first.totalTris > 0 && first.totalTris <= STREET_PROP_MAX_TRIS_MEDIUM, `${d.name} tris=${first.totalTris}`);
+    assert.ok(first.placements.length > 40, `${d.name} expected rich prop density`);
+    builtByName[d.name] = first;
+
+    // Never on driving lanes (offFromRoad >= 10.8m > 9.85m curb edge) or crosswalks/intersections
+    for (const p of first.placements) {
+      assert.ok(p.offFromRoad >= 10.8 && p.offFromRoad <= 14.5, `${d.name} ${p.kind} offFromRoad=${p.offFromRoad}`);
+      assert.ok(p.edgeS >= 3.2 && p.edgeS <= 107.3, `${d.name} ${p.kind} edgeS=${p.edgeS} near corner/crosswalk`);
+      const dxInt = Math.abs(p.x - Math.round(p.x / BLOCK_SIZE) * BLOCK_SIZE);
+      const dzInt = Math.abs(p.z - Math.round(p.z / BLOCK_SIZE) * BLOCK_SIZE);
+      assert.ok(
+        !(dxInt < CURB_EDGE_MARGIN && dzInt < CURB_EDGE_MARGIN),
+        `${d.name} prop (${p.x.toFixed(1)}, ${p.z.toFixed(1)}) intrudes into intersection`,
+      );
+      const expectedY = groundHeight(p.x, p.z) + 0.15;
+      assert.ok(Math.abs(p.y - expectedY) < 1e-5, `Prop Y ${p.y} must sit on sidewalk at groundHeight+0.15 (${expectedY})`);
+    }
+  }
+
+  // 2. District weighting verification: Downtown rich in bollards+shelters, Industrial rich in poles+fences, Park clean of poles/fences
+  const dt = builtByName.Downtown.countsByKind;
+  const ind = builtByName.Industrial.countsByKind;
+  const parkOnly = builtByName.Park.placements.filter((p) => p.district === 4);
+  assert.ok(parkOnly.length > 0, 'Expected props placed inside Park blocks');
+  assert.ok(
+    dt.bollard + dt.shelter > ind.bollard + ind.shelter + 15,
+    `Downtown bollards+shelters (${dt.bollard + dt.shelter}) should clearly exceed Industrial (${ind.bollard + ind.shelter})`,
+  );
+  assert.ok(
+    ind.pole + ind.fence > dt.pole + dt.fence + 20,
+    `Industrial poles+fences (${ind.pole + ind.fence}) should clearly exceed Downtown (${dt.pole + dt.fence})`,
+  );
+  assert.equal(
+    parkOnly.filter((p) => p.kind === 'pole').length,
+    0,
+    'Park blocks should have 0 utility poles',
+  );
+  assert.equal(
+    parkOnly.filter((p) => p.kind === 'fence').length,
+    0,
+    'Park blocks should have 0 industrial fences',
+  );
+
+  // 3. Hill terrain variation on Crestline Summit (-7, -7): elevation span > 8m
+  const hills = buildStreetPropPlacements(-7, -7, 'medium', 2);
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of hills.placements) {
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  assert.ok(maxY - minY > 8, `Hillside props must follow groundHeight across > 8m relief, got ${(maxY - minY).toFixed(2)}m`);
+
+  // 4. Low quality: skips small props (hydrant, bollard, bench, bin) and keeps ~30% of large props
+  const medLargeCount = ALL_STREET_PROP_KINDS
+    .filter((k) => !SMALL_STREET_PROP_KINDS.has(k))
+    .reduce((acc, k) => acc + builtByName.Downtown.countsByKind[k], 0);
+  const lowDt = buildStreetPropPlacements(0, 0, 'low', 2);
+  for (const sk of SMALL_STREET_PROP_KINDS) {
+    assert.equal(lowDt.countsByKind[sk], 0, `Low quality must skip small prop ${sk}`);
+  }
+  const lowLargeCount = ALL_STREET_PROP_KINDS
+    .filter((k) => !SMALL_STREET_PROP_KINDS.has(k))
+    .reduce((acc, k) => acc + lowDt.countsByKind[k], 0);
+  const ratio = lowLargeCount / Math.max(1, medLargeCount);
+  assert.ok(ratio >= 0.15 && ratio <= 0.45, `Low quality should keep ~30% large-prop density, got ${(ratio * 100).toFixed(1)}%`);
+  assert.ok(lowDt.drawCalls <= 7 && lowDt.totalTris < builtByName.Downtown.totalTris);
+});
+
+import {
+  BRIDGES,
+  HALF_WORLD,
+  SKYWAY_EAST_X,
+  SKYWAY_SOUTH_Z,
+} from './constants';
+import {
+  collectCityPois,
+  computeMinimapNorthPos,
+  computeMinimapViewRangeM,
+  computeRoadGpsRoute,
+  mapNormToWorld,
+  mapScreenToWorld,
+  pinToMinimapRim,
+  worldToMapNorm,
+  worldToMapScreen,
+  worldToMinimapLocal,
+  zoomMapAtPoint,
+} from './mapData';
+
+test('V10 Part A: World-to-map & circular minimap coordinate math is exact and cursor-stable under zoom', () => {
+  // 1. Normalized round-trip across corners and center
+  const samples: ReadonlyArray<readonly [number, number]> = [
+    [0, 0],
+    [-HALF_WORLD, -HALF_WORLD],
+    [HALF_WORLD, HALF_WORLD],
+    [-700, 1260],
+    [1540, -280],
+  ];
+  for (const [wx, wz] of samples) {
+    const n = worldToMapNorm(wx, wz);
+    assert.ok(n.u >= 0 && n.u <= 1 && n.v >= 0 && n.v <= 1);
+    const rt = mapNormToWorld(n.u, n.v);
+    assert.ok(Math.abs(rt.x - wx) < 1e-6);
+    assert.ok(Math.abs(rt.z - wz) < 1e-6);
+  }
+  // North (+Z) is top (smaller v), East (+X) is right (larger u)
+  assert.ok(worldToMapNorm(0, 1000).v < worldToMapNorm(0, -1000).v);
+  assert.ok(worldToMapNorm(1000, 0).u > worldToMapNorm(-1000, 0).u);
+
+  // 2. Screen <-> World round-trip & zoomMapAtPoint keeps cursor world point stationary
+  const view = { width: 1200, height: 800, centerX: 140, centerZ: -280, zoom: 0.28 };
+  const scr = worldToMapScreen(-420, 840, view);
+  const back = mapScreenToWorld(scr.sx, scr.sy, view);
+  assert.ok(Math.abs(back.x - -420) < 1e-6);
+  assert.ok(Math.abs(back.z - 840) < 1e-6);
+
+  const anchorSx = 880;
+  const anchorSy = 260;
+  const worldBefore = mapScreenToWorld(anchorSx, anchorSy, view);
+  const zoomed = zoomMapAtPoint(view, anchorSx, anchorSy, view.zoom * 1.8);
+  const worldAfter = mapScreenToWorld(anchorSx, anchorSy, zoomed);
+  assert.ok(Math.abs(worldAfter.x - worldBefore.x) < 1e-4, 'Zoom anchor X drift');
+  assert.ok(Math.abs(worldAfter.z - worldBefore.z) < 1e-4, 'Zoom anchor Z drift');
+
+  // 3. Minimap speed-reactive zoom range & 3D handedness alignment
+  const slowRange = computeMinimapViewRangeM(0, 0);
+  const fastRange = computeMinimapViewRangeM(270, 0);
+  const pursuitRange = computeMinimapViewRangeM(180, 3);
+  assert.ok(fastRange > slowRange + 150, `Expected fastRange (${fastRange}) >> slowRange (${slowRange})`);
+  assert.ok(pursuitRange > computeMinimapViewRangeM(180, 0), 'Pursuit adds tactical range');
+
+  // At h=0 (facing +Z North): right axis in 3D is -X, ahead is +Z
+  const aheadNorth = worldToMinimapLocal(0, 100, 0, 0, 0, 1, 72, 72);
+  assert.ok(Math.abs(aheadNorth.x - 72) < 1e-6 && aheadNorth.y < 0);
+  const rightAtH0 = worldToMinimapLocal(-100, 0, 0, 0, 0, 1, 72, 72);
+  assert.ok(rightAtH0.x > 72 && Math.abs(rightAtH0.y - 72) < 1e-6);
+
+  // At h = +PI/2 (facing +X East): Forward × Up = (1,0,0) × (0,1,0) = (0,0,+1) (+Z True North is to the right)
+  const northWhenFacingEast = computeMinimapNorthPos(Math.PI / 2, 72, 72, 60);
+  assert.ok(northWhenFacingEast.x > 72 && Math.abs(northWhenFacingEast.y - 72) < 1e-6);
+
+  // Rim pinning clamps distance to rimRadius along the bearing ray
+  const pinned = pinToMinimapRim(272, 72, 72, 72, 60);
+  assert.equal(pinned.clamped, true);
+  assert.ok(Math.abs(pinned.x - 132) < 1e-6 && Math.abs(pinned.y - 72) < 1e-6);
+  const inside = pinToMinimapRim(92, 72, 72, 72, 60);
+  assert.equal(inside.clamped, false);
+});
+
+test('V10 Part B: Road-graph GPS respects river bridges, avoids Stadium bowl, climbs Skyway ramps, and respects Open World POIs', () => {
+  // 1. Cross-river routing between mid-span non-bridge streets (x=280, z=980 -> z=1400)
+  const cross = computeRoadGpsRoute(280, 980, 0, 280, 1400, 0);
+  assert.equal(cross.usesBridgeOrTunnel, true, 'Cross-river route must take a bridge or tunnel');
+  assert.ok(cross.distanceM > 420, `Detour over bridge (${cross.distanceM}m) must exceed straight-line 420m`);
+  // Verify every cross-river transition step (z<=1120 <-> z>=1260) uses a valid bridge X
+  for (let i = 1; i < cross.points.length; i++) {
+    const [ax, az] = cross.points[i - 1];
+    const [bx, bz] = cross.points[i];
+    if ((az <= 1120 && bz >= 1260) || (az >= 1260 && bz <= 1120)) {
+      const midX = (ax + bx) * 0.5;
+      assert.ok(
+        BRIDGES.some((br) => Math.abs(midX - br) <= 16),
+        `River crossing segment x=${midX} is not on a bridge`,
+      );
+    }
+  }
+
+  // 2. Stadium bowl (1540, -280) is avoided by street routing around it
+  const aroundStadium = computeRoadGpsRoute(1400, -280, 0, 1680, -280, 0);
+  assert.ok(aroundStadium.distanceM > 280, 'Routing through blocked stadium bowl must detour around perimeter');
+  for (const [px, pz] of aroundStadium.points) {
+    assert.ok(Math.hypot(px - 1540, pz - -280) > 40, 'GPS vertex should not traverse Stadium inner collider');
+  }
+
+  // 3. Elevated Skyway route reaches Skyway level cleanly
+  const skyRoute = computeRoadGpsRoute(0, 0, 0, SKYWAY_EAST_X, SKYWAY_SOUTH_Z + 280, 1);
+  assert.equal(skyRoute.usesSkyway, true);
+  assert.ok(skyRoute.points.length >= 3);
+
+  // 4. POI lock state respects Open World toggle
+  const careerSave = createDefaultSave();
+  careerSave.openWorld = false;
+  const gatedPois = collectCityPois(careerSave, 1);
+  const crestSafehouseLocked = gatedPois.find((p) => p.boroughIndex === 3 && p.category === 'safehouse');
+  assert.ok(crestSafehouseLocked && crestSafehouseLocked.locked && crestSafehouseLocked.lockReason);
+
+  const openSave = createDefaultSave();
+  openSave.openWorld = true;
+  const openPois = collectCityPois(openSave, getEffectiveUnlockedBoroughs(openSave, false, true));
+  const crestSafehouseOpen = openPois.find((p) => p.boroughIndex === 3 && p.category === 'safehouse');
+  assert.ok(crestSafehouseOpen && !crestSafehouseOpen.locked && crestSafehouseOpen.lockReason === null);
+});
+
+import {
+  CIVILIAN_CAR_SHAPES,
+  COP_CAR_SHAPES,
+  PLAYER_CAR_SHAPES,
+  resolveCarShapeSpec,
+} from './carDimensions';
+
+test('V11a: All 66 cars have valid dimension tables, non-self-intersecting profiles, <=3% bounds error, arch-centered wheels, and preserved LOD0 budgets', () => {
+  const gAny = globalThis as unknown as { document?: unknown };
+  const prevDoc = gAny.document;
+  const noop = () => {};
+  const fakeCtx = new Proxy(
+    {
+      fillStyle: '#000',
+      strokeStyle: '#000',
+      lineWidth: 1,
+      font: '',
+      createLinearGradient: () => ({ addColorStop: noop }),
+      createRadialGradient: () => ({ addColorStop: noop }),
+      createPattern: () => null,
+      measureText: () => ({ width: 10 }),
+      getImageData: () => ({ data: new Uint8ClampedArray(16) }),
+    },
+    { get: (t, p) => (p in t ? (t as Record<string | symbol, unknown>)[p] : noop) },
+  );
+  if (!prevDoc) {
+    gAny.document = { createElement: () => ({ width: 256, height: 256, getContext: () => fakeCtx }) };
+  }
+
+  try {
+    const scene = new THREE.Scene();
+    const mats = createSharedMaterials();
+
+    // 1. Coverage check: all 38 player + 21 civilian + 7 police cars present in dimension tables
+    assert.equal(CARS.length, 38);
+    assert.equal(CIVILIAN_SPECS.length, 21);
+    assert.equal(Object.keys(COP_VARIANT_SPECS).length, 7);
+    for (const c of CARS) {
+      assert.ok(PLAYER_CAR_SHAPES[c.id], `Missing PLAYER_CAR_SHAPES entry for ${c.id}`);
+    }
+    for (const civ of CIVILIAN_SPECS) {
+      assert.ok(CIVILIAN_CAR_SHAPES[civ.id], `Missing CIVILIAN_CAR_SHAPES entry for ${civ.id}`);
+    }
+    for (const v of Object.keys(COP_VARIANT_SPECS) as (keyof typeof COP_VARIANT_SPECS)[]) {
+      assert.ok(COP_CAR_SHAPES[v], `Missing COP_CAR_SHAPES entry for cop ${v}`);
+    }
+
+    interface TestCarDesc {
+      label: string;
+      kind: 'player' | 'traffic' | 'cop';
+      color: number;
+      opts: NonNullable<Parameters<typeof createCarGroup>[4]>;
+      silhouette: string;
+    }
+
+    const allVehicles: TestCarDesc[] = [
+      ...CARS.map((c) => ({
+        label: `player:${c.id}`,
+        kind: 'player' as const,
+        color: c.color,
+        silhouette: c.silhouette,
+        opts: {
+          carId: c.id,
+          brandId: c.manufacturer,
+          silhouette: c.silhouette,
+          bodyScale: c.bodyScale,
+          spoiler: c.spoiler ?? true,
+          quality: 'medium' as const,
+        },
+      })),
+      ...CIVILIAN_SPECS.map((c) => ({
+        label: `civ:${c.id}`,
+        kind: 'traffic' as const,
+        color: c.colors[0],
+        silhouette: c.silhouette,
+        opts: {
+          carId: c.id,
+          silhouette: c.silhouette,
+          bodyScale: c.bodyScale,
+          hasRoofBeacon: c.hasRoofBeacon,
+          hasCargoBox: c.hasCargoBox,
+          isBus: c.isBus,
+          quality: 'medium' as const,
+        },
+      })),
+      ...(Object.keys(COP_VARIANT_SPECS) as (keyof typeof COP_VARIANT_SPECS)[]).map((v) => {
+        const p = COP_VARIANT_SPECS[v];
+        return {
+          label: `cop:${v}`,
+          kind: 'cop' as const,
+          color: p.baseColor,
+          silhouette: p.silhouette,
+          opts: {
+            copVariant: v,
+            silhouette: p.silhouette,
+            bodyScale: p.bodyScale,
+            spoiler: p.spoiler,
+            quality: 'medium' as const,
+          },
+        };
+      }),
+    ];
+
+    assert.equal(allVehicles.length, 66);
+
+    for (const entry of allVehicles) {
+      const shape = resolveCarShapeSpec(entry.opts.carId, entry.silhouette, entry.opts.copVariant);
+      const { dim } = shape;
+
+      // Table self-consistency: length == frontOverhang + wheelbase + rearOverhang
+      const sumLen = dim.frontOverhang + dim.wheelbase + dim.rearOverhang;
+      assert.ok(
+        Math.abs(sumLen - dim.length) < 0.02,
+        `${entry.label}: length ${dim.length} !== frontOverhang+wb+rearOverhang (${sumLen.toFixed(3)})`,
+      );
+      assert.ok(dim.track < dim.width && dim.track >= dim.width * 0.72, `${entry.label}: track=${dim.track}, width=${dim.width}`);
+      assert.ok(dim.rimRadius < dim.wheelRadius && dim.wheelRadius < dim.height * 0.6, `${entry.label}: invalid wheel/rim radii`);
+
+      // Non-self-intersecting lofted profile check
+      const tier = entry.kind === 'player' ? 'hero' : 'fleet';
+      const pack = getLoftedHull(entry.silhouette as never, 'medium', tier, shape);
+      const val = validateLoftedHullPack(pack, 'medium', tier);
+      assert.equal(val.ok, true, `${entry.label}: hull self-intersection / validation failure: ${val.reason}`);
+
+      // Build Three.js car group & measure bounds + wheels + draw calls
+      const car = createCarGroup(scene, mats, entry.color, entry.kind, entry.opts);
+      const ud = car.userData as CarMeshUserData;
+      assert.ok(ud.measuredBounds, `${entry.label}: missing measuredBounds`);
+      assert.ok(
+        ud.measuredBounds.maxDeltaPct <= 3.0,
+        `${entry.label}: bounds error ${ud.measuredBounds.maxDeltaPct.toFixed(2)}% > 3% (table=${dim.length.toFixed(2)}x${dim.width.toFixed(2)}x${dim.height.toFixed(2)}, meas=${ud.measuredBounds.length.toFixed(2)}x${ud.measuredBounds.width.toFixed(2)}x${ud.measuredBounds.height.toFixed(2)})`,
+      );
+      assert.ok(ud.lodDrawCounts && ud.lodDrawCounts[0] <= 12, `${entry.label}: LOD0 calls=${ud.lodDrawCounts?.[0]} > 12`);
+
+      // Wheel longitudinal/lateral centering & arch clearance
+      assert.equal(ud.wheels.length, 4);
+      const expFrontZ = 0.5 * dim.length - dim.frontOverhang;
+      const expRearZ = -0.5 * dim.length + dim.rearOverhang;
+      const expHalfTrack = dim.track * 0.5;
+      for (let wi = 0; wi < 4; wi++) {
+        const wPos = new THREE.Vector3();
+        ud.wheels[wi].getWorldPosition(wPos);
+        const isFront = wi % 2 === 1;
+        const isRight = wi >= 2;
+        const targetZ = isFront ? expFrontZ : expRearZ;
+        const targetX = (isRight ? 1 : -1) * expHalfTrack;
+        assert.ok(Math.abs(wPos.y - dim.wheelRadius) < 0.008, `${entry.label} wheel[${wi}] y=${wPos.y} vs radius=${dim.wheelRadius}`);
+        assert.ok(Math.abs(wPos.z - targetZ) < 0.025, `${entry.label} wheel[${wi}] z=${wPos.z} vs target=${targetZ}`);
+        assert.ok(Math.abs(wPos.x - targetX) < 0.025, `${entry.label} wheel[${wi}] x=${wPos.x} vs target=${targetX}`);
+        assert.ok(
+          Math.abs(wPos.x) + dim.tireWidth * 0.5 <= ud.measuredBounds.width * 0.5 + 0.035,
+          `${entry.label} wheel[${wi}] protrudes past fender envelope`,
+        );
+      }
+
+      // Check wheel-arch upper crown clearance inside lofted spec
+      const tireTopY = dim.wheelRadius * 2;
+      if (pack.spec.wheelArchTopY) {
+        assert.ok(
+          pack.spec.wheelArchTopY > tireTopY + 0.015,
+          `${entry.label}: archTop=${pack.spec.wheelArchTopY.toFixed(3)} clips tireTop=${tireTopY.toFixed(3)}`,
+        );
+      }
+
+      disposeCarGroup(scene, car, mats);
+    }
+
+    // 2. Hero LOD0 triangle budget check across low / medium / high tiers
+    const heroCar = CARS[0];
+    const expectedTriBounds: Record<'low' | 'medium' | 'high', [number, number]> = {
+      low: [5500, 10500],
+      medium: [12000, 18500],
+      high: [20000, 29000],
+    };
+    for (const q of ['low', 'medium', 'high'] as const) {
+      const car = createCarGroup(scene, mats, heroCar.color, 'player', {
+        carId: heroCar.id,
+        brandId: heroCar.manufacturer,
+        silhouette: heroCar.silhouette,
+        bodyScale: heroCar.bodyScale,
+        quality: q,
+      });
+      const ud = car.userData as CarMeshUserData;
+      const tris0 = ud.lodTris?.[0] ?? 0;
+      const [lo, hi] = expectedTriBounds[q];
+      assert.ok(tris0 >= lo && tris0 <= hi, `Hero ${q} LOD0 tris ${tris0} out of [${lo}, ${hi}]`);
+      assert.ok(ud.lodDrawCounts![0] <= 12, `Hero ${q} LOD0 calls=${ud.lodDrawCounts![0]}`);
+      disposeCarGroup(scene, car, mats);
+    }
+
+    // 3. Per-car profile differentiation checks (not just shared body-type cloning)
+    const b4Shape = PLAYER_CAR_SHAPES['borealis-b4'];
+    const stradaShape = PLAYER_CAR_SHAPES['borealis-strada'];
+    const keiShape = PLAYER_CAR_SHAPES['tarmac-keir'];
+    const gt400Shape = PLAYER_CAR_SHAPES['veloce-gt400'];
+    assert.ok(b4Shape && stradaShape && keiShape && gt400Shape);
+
+    const notchB4 = getLoftedHull('sedan', 'medium', 'hero', b4Shape);
+    const estateStrada = getLoftedHull('hatch', 'medium', 'hero', stradaShape);
+    const keiHatch = getLoftedHull('compact', 'medium', 'hero', keiShape);
+    const exoticGt400 = getLoftedHull('exotic', 'medium', 'hero', gt400Shape);
+
+    assert.ok(
+      estateStrada.spec.canopy[1].z < notchB4.spec.canopy[1].z - 0.08,
+      `Estate rear roof edge (${estateStrada.spec.canopy[1].z}) should stretch much farther back than notchback (${notchB4.spec.canopy[1].z})`,
+    );
+    assert.ok(
+      exoticGt400.spec.canopy[0].baseY < keiHatch.spec.canopy[0].baseY - 0.15,
+      `Exotic cowling (${exoticGt400.spec.canopy[0].baseY.toFixed(3)}) must sit clearly lower in metres than upright kei hatch (${keiHatch.spec.canopy[0].baseY.toFixed(3)})`,
+    );
+    assert.ok(
+      exoticGt400.spec.canopy[2].roofY < keiHatch.spec.canopy[2].roofY - 0.35,
+      'Exotic roof peak must sit well below upright kei hatch roof',
+    );
+  } finally {
+    if (!prevDoc) delete gAny.document;
+  }
+});
+
+test('Phase 0 Task 1: per-car build isolation, unique upgrade marker scoping, and rc3 legacy migration', () => {
+  const save = createDefaultSave();
+  save.own[24] = 1;
+
+  // Upgrade & paint car 0 (Valken RS-3)
+  const build0 = cloneCarBuild(getCarBuild(save, 0));
+  build0.up = [3, 2, 1, 4];
+  build0.pc = 5;
+  build0.wc = 2;
+  build0.ug = 1;
+  build0.tuning = { rideHeight: -2, aero: 1, nitrousMix: 2 };
+  build0.visuals.bodyKit = 2;
+  build0.visuals.spoiler = 1;
+  save.carBuilds[CARS[0].id] = build0;
+
+  // Switching to car 24 keeps it completely stock
+  save.sel = 24;
+  const build24 = getCarBuild(save);
+  assert.deepEqual(build24.up, [0, 0, 0, 0]);
+  assert.equal(build24.pc, -1);
+  assert.equal(build24.wc, 0);
+  assert.equal(build24.visuals.bodyKit, 0);
+  assert.equal(computeCarStats(save).paintHex, CARS[24].color);
+
+  // Unique performance marker applies only to the active car (24), leaving car 0 untouched
+  const picker = generateBlacklistMarkers(0, save);
+  const upgradeIdx = picker.cards.findIndex((c) => c.kind === 'upgrade');
+  assert.ok(upgradeIdx >= 0);
+  const afterMarker = applyPickedMarker(picker, upgradeIdx, save).updatedSave;
+  assert.deepEqual(getCarBuild(afterMarker, 24).up, [1, 0, 0, 0]);
+  assert.deepEqual(getCarBuild(afterMarker, 0).up, [3, 2, 1, 4]);
+
+  // Legacy rc3 save migration copies global build onto selected car and preserves explicit flags & progress
+  const legacyRc3 = normalizeSaveState({
+    cash: 42500,
+    own: [1, 1, 1],
+    sel: 2,
+    bl: [3, 1],
+    up: [4, 3, 2, 1],
+    pc: 6,
+    wc: 4,
+    ug: 2,
+    tuning: { rideHeight: -1, aero: 2, nitrousMix: -1 },
+    visuals: { bodyKit: 3, spoiler: 2, hood: 1, roofScoop: 1, rimColor: 3, tint: 2, vinyl: 1, decal: 2, gaugeStyle: 1 },
+    openWorld: false,
+    openGarage: false,
+    prologueDone: true,
+  });
+  assert.equal(legacyRc3.version, SAVE_VERSION);
+  assert.equal(legacyRc3.cash, 42500);
+  assert.equal(legacyRc3.bl[0], 3);
+  assert.equal(legacyRc3.bl[1], 1);
+  assert.equal(legacyRc3.openWorld, false);
+  assert.equal(legacyRc3.openGarage, false);
+  assert.equal(legacyRc3.modeChosen, true);
+  assert.deepEqual(getCarBuild(legacyRc3, 2).up, [4, 3, 2, 1]);
+  assert.equal(getCarBuild(legacyRc3, 2).pc, 6);
+  assert.equal(getCarBuild(legacyRc3, 2).wc, 4);
+  assert.equal(getCarBuild(legacyRc3, 2).ug, 2);
+  assert.deepEqual(getCarBuild(legacyRc3, 2).tuning, { rideHeight: -1, aero: 2, nitrousMix: -1 });
+  assert.equal(getCarBuild(legacyRc3, 2).visuals.bodyKit, 3);
+  // Other cars start stock
+  assert.deepEqual(getCarBuild(legacyRc3, 0).up, [0, 0, 0, 0]);
+  assert.equal(getCarBuild(legacyRc3, 0).pc, -1);
+  assert.deepEqual(getCarBuild(legacyRc3, 1).up, [0, 0, 0, 0]);
+});
+
+test('Phase 0 Task 2: fresh Career defaults and Act I Rustwater route accessibility', () => {
+  const fresh = createDefaultSave();
+  assert.equal(fresh.sel, 0);
+  assert.equal(CARS[fresh.sel].id, 'valken-rs3');
+  assert.equal(fresh.cash, 0);
+  assert.equal(getUnlockedBoroughCount(fresh), 1);
+  assert.equal(isRivalChallengeReady(fresh, 0), true);
+  assert.equal(fresh.openWorld, false);
+  assert.equal(fresh.openGarage, false);
+  assert.equal(fresh.modeChosen, false);
+
+  // Act I Rustwater routes stay within Borough 0 bounds (z >= -630, z < 1134, x <= 210)
+  for (const id of ['route-rustwater-steel', 'route-airport-runway', 'route-drag-strip-5km']) {
+    const rt = NAMED_ROUTES.find((r) => r.id === id);
+    assert.ok(rt, `Missing route ${id}`);
+    for (const [wx, wz] of rt.waypoints) {
+      assert.equal(boroughAt(wx, wz), 0, `${id} waypoint [${wx}, ${wz}] escapes Rustwater Docks`);
+    }
+  }
+
+  assert.equal(pickNamedRouteForMode('circuit', 1).id, 'route-rustwater-steel');
+  assert.equal(pickNamedRouteForMode('sprint', 1).id, 'route-airport-runway');
+  assert.equal(pickNamedRouteForMode('drag', 1).id, 'route-drag-strip-5km');
+  assert.equal(pickNamedRouteForMode('drift', 1).id, 'route-rustwater-drift');
+});
+
+test('Phase 0 Task 3: spike strip partial width leaves clear drivable gap on either side', () => {
+  const gapPos = computeSpikeStripLayout(true);
+  assert.ok(gapPos.stripWidth < 22);
+  assert.ok(gapPos.gapWidth >= 8);
+  assert.ok(gapPos.centerOffset < 0);
+  // Steering to the open side (+7.5m lateral) clears halfHitSpan centered at centerOffset
+  assert.ok(Math.abs(7.5 - gapPos.centerOffset) > gapPos.halfHitSpan);
+  // Driving straight into the strip center hits it
+  assert.ok(Math.abs(gapPos.centerOffset - gapPos.centerOffset) < gapPos.halfHitSpan);
+
+  const gapNeg = computeSpikeStripLayout(false);
+  assert.ok(gapNeg.centerOffset > 0);
+  assert.ok(Math.abs(-7.5 - gapNeg.centerOffset) > gapNeg.halfHitSpan);
+});
+
+test('Phase 0 Task 4: speedtrap ranks entrants by cumulative trap speed across cameras', () => {
+  const ranked = rankSpeedtrapEntrants([
+    { id: 'player', name: 'Player', trapSpeedsKmh: [180, 195, 210], isPlayer: true }, // 585
+    { id: 'r0', name: 'Vex', trapSpeedsKmh: [200, 205, 200] }, // 605
+    { id: 'r1', name: 'Kira', trapSpeedsKmh: [170, 175, 180] }, // 525
+    { id: 'r2', name: 'Dante', trapSpeedsKmh: [240, 240, 240], out: true },
+  ]);
+  assert.equal(ranked[0].name, 'Vex');
+  assert.equal(ranked[0].pos, 1);
+  assert.equal(ranked[1].isPlayer, true);
+  assert.equal(ranked[1].pos, 2);
+  assert.equal(Math.round(ranked[1].cumulativeKmh), 585);
+  assert.equal(ranked[2].name, 'Kira');
+  assert.equal(ranked[2].pos, 3);
+  assert.equal(ranked[3].name, 'Dante');
+  assert.equal(ranked[3].out, true);
+  assert.equal(ranked[3].pos, 4);
+});
+
+test('Phase 0 Task 5: drift scoring formula, chain multiplier, drift section 2x, medals, and Rustwater drift route', () => {
+  const noDrift = computeDriftStep({ fwdVel: 18, latVel: 2, dt: 0.1, chainSec: 0 });
+  assert.equal(noDrift.isDrifting, false);
+  assert.equal(noDrift.pointsDelta, 0);
+
+  const step1 = computeDriftStep({ fwdVel: 36, latVel: 12, dt: 0.5, chainSec: 0, inDriftSection: false });
+  assert.equal(step1.isDrifting, true);
+  assert.equal(step1.chainMultiplier, 1);
+  assert.ok(step1.slipAngleRad > 0.25);
+  assert.ok(step1.pointsDelta > 0);
+
+  // Holding chain longer increases multiplier; drift section doubles it
+  const stepChainedZone = computeDriftStep({
+    fwdVel: 36,
+    latVel: 12,
+    dt: 0.5,
+    chainSec: 3.1,
+    inDriftSection: true,
+  });
+  assert.equal(stepChainedZone.chainMultiplier, 6); // 3x chain * 2x section
+  assert.ok(stepChainedZone.pointsDelta >= step1.pointsDelta * 5);
+
+  // Medal evaluation
+  const targets = computeDriftMedalTargets(6.0, 1.0, null);
+  assert.ok(targets.gold > targets.silver && targets.silver > targets.bronze);
+  assert.deepEqual(evaluateDriftResult(targets.gold, targets), { medal: 'Gold', place: 1, won: true });
+  assert.deepEqual(evaluateDriftResult(targets.silver, targets), { medal: 'Silver', place: 2, won: false });
+  assert.deepEqual(evaluateDriftResult(targets.bronze, targets), { medal: 'Bronze', place: 3, won: false });
+  assert.deepEqual(evaluateDriftResult(targets.bronze - 1, targets), { medal: 'None', place: 4, won: false });
+
+  // Drift challenge generator includes drift events and Rustwater drift route stays in borough 0
+  assert.ok(CHALLENGES.some((c) => c.category === 'drift'));
+  const rustDrift = NAMED_ROUTES.find((r) => r.id === 'route-rustwater-drift');
+  assert.ok(rustDrift);
+  for (const [wx, wz] of rustDrift.waypoints) {
+    assert.equal(boroughAt(wx, wz), 0, `Rustwater drift waypoint [${wx}, ${wz}] escapes borough 0`);
+  }
+});
+
+test('Phase 0 Task 6: per-car underglow resolves from UNDERGLOW_SWATCHES without bleeding to other cars', () => {
+  const save = createDefaultSave();
+  save.own[1] = 1;
+  const carA = CARS[0].id;
+  const carB = CARS[1].id;
+  save.carBuilds[carA] = { ...cloneCarBuild(getCarBuild(save)), ug: 2 };
+  save.sel = 0;
+  assert.equal(computeCarStats(save).underglowHex, UNDERGLOW_SWATCHES[2]);
+  save.sel = 1;
+  assert.equal(computeCarStats(save).underglowHex, UNDERGLOW_SWATCHES[0]);
+  assert.ok(save.carBuilds[carB]?.ug === undefined || save.carBuilds[carB].ug === 0);
+});
+
+test('Phase 0 Task 7: drag lane offsets stay symmetric and sustained redline blows the engine', () => {
+  assert.equal(DRAG_LANE_OFFSETS.length, 2);
+  assert.ok(DRAG_LANE_OFFSETS[0] < 0 && DRAG_LANE_OFFSETS[1] > 0);
+
+  let timer = 0;
+  let blown = false;
+  for (let i = 0; i < 20; i++) {
+    const step = stepDragRedlineTimer(true, timer, 0.1, DRAG_BLOWUP_LIMIT_SEC);
+    timer = step.nextSec;
+    blown = step.blown;
+  }
+  assert.equal(blown, false);
+  // Stepping past limit blows engine
+  const blowStep = stepDragRedlineTimer(true, timer, 0.5, DRAG_BLOWUP_LIMIT_SEC);
+  assert.equal(blowStep.blown, true);
+  assert.equal(blowStep.ratio, 1);
+
+  // Lifting / shifting cools down timer
+  const cool = stepDragRedlineTimer(false, 1.5, 0.5, DRAG_BLOWUP_LIMIT_SEC);
+  assert.ok(cool.nextSec < 1.5);
+  assert.equal(cool.blown, false);
+});
+
+test('Phase 1 Task 1: separate settings store, 5-camera cycle, look-back, body hiding, and scissor mirror viewport', () => {
+  assert.equal(SETTINGS_STORAGE_KEY, 'rc_settings_v1');
+  const def = createDefaultSettings();
+  assert.deepEqual(def, {
+    cameraView: 'near',
+    transmission: 'auto',
+    keyBindings: DEFAULT_KEY_BINDINGS,
+    qualityPreset: 'medium',
+    renderScale: 1,
+    exposure: 1,
+    aaMode: 'auto',
+    postFx: { ...GRAPHICS_PRESET_SPECS.medium.postFx },
+  });
+
+  // Normalization rejects invalid values safely and keeps valid persisted preferences
+  assert.deepEqual(normalizeSettings({ cameraView: 'invalid', transmission: 'manual' }), {
+    ...def,
+    cameraView: 'near',
+    transmission: 'manual',
+  });
+  assert.deepEqual(normalizeSettings({ cameraView: 'cockpit', transmission: 'bad' }), {
+    ...def,
+    cameraView: 'cockpit',
+    transmission: 'auto',
+  });
+
+  // Cycle order visits all 5 views and wraps back to 'near'
+  let cur = def.cameraView;
+  const visited: string[] = [cur];
+  for (let i = 0; i < CAMERA_VIEW_ORDER.length - 1; i++) {
+    cur = cycleCameraView(cur);
+    visited.push(cur);
+  }
+  assert.deepEqual(visited, ['near', 'far', 'hood', 'bumper', 'cockpit']);
+  assert.equal(cycleCameraView(cur), 'near');
+
+  // View profiles hide blocking parts in hood/bumper/cockpit and expose cockpit rig only in cockpit
+  const nearP = computeCameraProfile('near', false, 0.5, false);
+  const farP = computeCameraProfile('far', false, 0.5, false);
+  const hoodP = computeCameraProfile('hood', false, 0.5, false);
+  const bumperP = computeCameraProfile('bumper', false, 0.5, false);
+  const cockpitP = computeCameraProfile('cockpit', false, 0.5, false);
+  assert.ok(farP.forwardOffset < nearP.forwardOffset);
+  assert.equal(nearP.hideChassis, 'none');
+  assert.equal(hoodP.hideChassis, 'canopy');
+  assert.equal(bumperP.hideChassis, 'full');
+  assert.equal(cockpitP.hideChassis, 'full');
+  assert.equal(cockpitP.showCockpit, true);
+
+  // Look-back flips lookForward behind car and disables cockpit rig overlay
+  const backP = computeCameraProfile('cockpit', true, 0.5, false);
+  assert.ok(backP.lookForward < 0);
+  assert.equal(backP.showCockpit, false);
+  assert.equal(backP.hideChassis, 'full');
+
+  // Scissor mirror viewport computes centered top-edge coordinates (y=0 bottom GL convention) without allocation
+  const scratch = { x: 0, y: 0, w: 0, h: 0 };
+  const ret = computeMirrorViewport(1440, 900, scratch);
+  assert.equal(ret, scratch);
+  assert.ok(scratch.w >= 176 && scratch.w <= 340);
+  assert.equal(scratch.x, Math.round((1440 - scratch.w) * 0.5));
+  assert.ok(scratch.y + scratch.h < 900 && scratch.y > 700);
+});
+
+test('Phase 1 Task 2: manual transmission uses E/F shift gears with rev limiter, shift hints, and keeps saves untouched', () => {
+  const low = computeManualTransmission(4, 1, true, false, 0);
+  assert.equal(low.gear, 1);
+  assert.equal(low.revLimiterActive, false);
+  assert.equal(low.shiftHint, null);
+  assert.ok(low.torqueMult > 0.7);
+
+  // Gear 1 ceiling is 24 m/s -> 21.5 m/s triggers 'up' shift prompt in perfect shift band
+  const sweet = computeManualTransmission(21.5, 1, true, false, 0);
+  assert.equal(sweet.revLimiterActive, false);
+  assert.equal(sweet.shiftHint, 'up');
+
+  // Hitting ceiling engages rev limiter (cuts torque, prompts upshift)
+  const limiter = computeManualTransmission(24.5, 1, true, false, 0);
+  assert.equal(limiter.revLimiterActive, true);
+  assert.equal(limiter.torqueMult, 0);
+  assert.equal(limiter.shiftHint, 'up');
+
+  // Bogging in high gear at low speed prompts downshift
+  const bog = computeManualTransmission(12, 4, true, false, 0);
+  assert.equal(bog.shiftHint, 'down');
+
+  // Existing SaveState defaults contain no transmission/camera setting pollution
+  const save = createDefaultSave() as unknown as Record<string, unknown>;
+  assert.equal('transmission' in save, false);
+  assert.equal('cameraView' in save, false);
+});
+
+test('Phase 1 Task 3: photo mode filter CSS formatting, preset clamps, and save isolation', () => {
+  const natural = PHOTO_FILTER_PRESETS.none;
+  assert.equal(
+    buildPhotoFilterCss({
+      saturation: natural.saturation,
+      contrast: natural.contrast,
+      warmth: natural.warmth,
+    }),
+    'saturate(1.00) contrast(1.00)',
+  );
+
+  const noirCss = buildPhotoFilterCss(PHOTO_FILTER_PRESETS.noir);
+  assert.ok(noirCss.includes('saturate(0.10)'));
+  assert.ok(noirCss.includes('contrast(1.32)'));
+
+  const warmCss = buildPhotoFilterCss({ saturation: 1.25, contrast: 1.1, warmth: 0.6 });
+  assert.ok(warmCss.includes('sepia('));
+  assert.ok(warmCss.includes('saturate('));
+
+  const coolCss = buildPhotoFilterCss({ saturation: 1.1, contrast: 1.05, warmth: -0.7 });
+  assert.ok(coolCss.includes('hue-rotate('));
+
+  const save = createDefaultSave() as unknown as Record<string, unknown>;
+  assert.equal('photoMode' in save, false);
+  assert.equal('photoFilter' in save, false);
+});
+
+test('Phase 1 Task 4: key rebinding defaults are conflict-free, support swap detection, normalize safely, and format labels', () => {
+  // All default bindings must be unique across all actions
+  const seen = new Set<string>();
+  for (const meta of KEY_ACTION_META) {
+    const key = DEFAULT_KEY_BINDINGS[meta.id];
+    assert.ok(key && key.length > 0, `Missing default key for ${meta.id}`);
+    assert.equal(seen.has(key), false, `Duplicate default key "${key}" for ${meta.id}`);
+    seen.add(key);
+  }
+  assert.equal(seen.size, KEY_ACTION_META.length);
+
+  // Conflict detection finds garage bound to 'g'
+  assert.equal(detectKeyConflict(DEFAULT_KEY_BINDINGS, 'nitro', 'g'), 'garage');
+  assert.equal(detectKeyConflict(DEFAULT_KEY_BINDINGS, 'nitro', 'z'), null);
+  assert.equal(detectKeyConflict(DEFAULT_KEY_BINDINGS, 'nitro', ' '), null);
+
+  // Rebind to unused key succeeds directly
+  const free = applyKeyRebind(DEFAULT_KEY_BINDINGS, 'nitro', 'z', false);
+  assert.equal(free.applied, true);
+  assert.equal(free.conflictAction, null);
+  assert.equal(free.bindings.nitro, 'z');
+
+  // Rebind to occupied key warns without swap when swapOnConflict=false
+  const warn = applyKeyRebind(DEFAULT_KEY_BINDINGS, 'nitro', 'g', false);
+  assert.equal(warn.applied, false);
+  assert.equal(warn.conflictAction, 'garage');
+  assert.equal(warn.bindings.nitro, ' ');
+  assert.equal(warn.bindings.garage, 'g');
+
+  // Rebind with swapOnConflict=true exchanges both keys cleanly
+  const swapped = applyKeyRebind(DEFAULT_KEY_BINDINGS, 'nitro', 'g', true);
+  assert.equal(swapped.applied, true);
+  assert.equal(swapped.conflictAction, 'garage');
+  assert.equal(swapped.bindings.nitro, 'g');
+  assert.equal(swapped.bindings.garage, ' ');
+
+  // Partial custom bindings cannot collide with defaults after normalization
+  const partial = normalizeKeyBindings({ nitro: 'g', invalid: 123, photoMode: 'Escape' });
+  const partialValues = Object.values(partial);
+  assert.equal(partial.nitro, 'g');
+  assert.equal(new Set(partialValues).size, KEY_ACTION_META.length);
+
+  // Label formatting
+  assert.equal(formatKeyLabel(' '), 'Space');
+  assert.equal(formatKeyLabel('tab'), 'Tab');
+  assert.equal(formatKeyLabel('h'), 'H');
+});
+
+test('Phase 1 Task 5: HSV/RGB conversion, paint finish specs, clamped rim sizes, and per-car v3 migration', () => {
+  // RGB <-> Hex <-> HSV round-trips
+  assert.equal(rgbToHex(255, 122, 26), 0xff7a1a);
+  assert.deepEqual(hexToRgb(0xff7a1a), { r: 255, g: 122, b: 26 });
+  const hsv = hexToHsv(0xff7a1a);
+  const roundTrip = hexToRgb(hsvToHex(hsv.h, hsv.s, hsv.v));
+  assert.ok(Math.abs(roundTrip.r - 255) <= 2);
+  assert.ok(Math.abs(roundTrip.g - 122) <= 2);
+  assert.ok(Math.abs(roundTrip.b - 26) <= 2);
+
+  // Paint finishes all define valid physical material parameters
+  assert.deepEqual([...PAINT_FINISH_ORDER], ['gloss', 'matte', 'metallic', 'pearlescent', 'chrome']);
+  for (const finish of PAINT_FINISH_ORDER) {
+    const spec = PAINT_FINISH_SPECS[finish];
+    assert.ok(spec.metalness >= 0 && spec.metalness <= 1);
+    assert.ok(spec.roughness >= 0 && spec.roughness <= 1);
+    assert.ok(spec.clearcoat >= 0 && spec.clearcoat <= 1);
+    assert.ok(spec.iridescence >= 0 && spec.iridescence <= 1);
+  }
+  assert.ok(PAINT_FINISH_SPECS.chrome.metalness > PAINT_FINISH_SPECS.matte.metalness);
+  assert.ok(PAINT_FINISH_SPECS.pearlescent.iridescence > 0.5);
+
+  // Rim size clamps sensibly inside tire sidewall across compact & SUV wheels
+  assert.deepEqual([...RIM_SIZE_OPTIONS], [17, 18, 19, 20]);
+  const r17 = computeClampedRimRadius(0.32, 0.21, 17);
+  const r18 = computeClampedRimRadius(0.32, 0.21, 18);
+  const r19 = computeClampedRimRadius(0.32, 0.21, 19);
+  const r20 = computeClampedRimRadius(0.32, 0.21, 20);
+  assert.ok(r17 < r18 && r18 < r19 && r19 < r20);
+  assert.ok(r20 <= 0.32 - 0.038 + 1e-9);
+  const compactMax = computeClampedRimRadius(0.24, 0.2, 20);
+  assert.ok(compactMax <= 0.24 - 0.038 + 1e-9);
+
+  // v2 -> v3 save migration maps legacy pc swatch index to paintColor, defaults finish & rim size
+  assert.equal(SAVE_VERSION, 3);
+  const legacyV2 = createDefaultSave();
+  const selCar = CARS[legacyV2.sel];
+  legacyV2.version = 2;
+  const legacyBuild = {
+    ...legacyV2.carBuilds[selCar.id],
+    pc: 3,
+    paintFinish: undefined,
+    visuals: {
+      ...(legacyV2.carBuilds[selCar.id]?.visuals ?? {}),
+      rimSizeIn: undefined,
+    },
+  } as Record<string, unknown>;
+  delete legacyBuild.paintColor;
+  (legacyV2.carBuilds as Record<string, unknown>)[selCar.id] = legacyBuild;
+  const migrated = normalizeSaveState(legacyV2);
+  const build = getCarBuild(migrated);
+  assert.equal(migrated.version, 3);
+  assert.equal(build.paintColor, PAINT_SWATCHES[3]);
+  assert.equal(build.paintFinish, 'gloss');
+  assert.equal(build.visuals.rimSizeIn, 18);
+
+  // Per-car isolation holds for custom paint, finish & rim size
+  build.paintColor = 0x11cc88;
+  build.paintFinish = 'chrome';
+  build.visuals.rimSizeIn = 20;
+  const otherIdx = (legacyV2.sel + 1) % CARS.length;
+  const otherBuild = getCarBuild(migrated, otherIdx);
+  assert.equal(otherBuild.paintColor, null);
+  assert.equal(otherBuild.paintFinish, 'gloss');
+  assert.equal(otherBuild.visuals.rimSizeIn, 18);
+});
+
+test('Task V1 & V2: 4-tier graphics presets, render scale/exposure clamping, AA fallback, mirror gating, anisotropy & radial blur', () => {
+  assert.deepEqual([...QUALITY_PRESET_ORDER], ['low', 'medium', 'high', 'ultra']);
+
+  // Mirror is strictly off on Low AND Medium, on for High & Ultra (Task V2)
+  assert.equal(isMirrorEnabledForPreset('low'), false);
+  assert.equal(isMirrorEnabledForPreset('medium'), false);
+  assert.equal(isMirrorEnabledForPreset('high'), true);
+  assert.equal(isMirrorEnabledForPreset('ultra'), true);
+
+  // Shadow map scaling across presets
+  assert.equal(GRAPHICS_PRESET_SPECS.low.shadowMapSize, 0);
+  assert.equal(GRAPHICS_PRESET_SPECS.medium.shadowMapSize, 1024);
+  assert.equal(GRAPHICS_PRESET_SPECS.high.shadowMapSize, 2048);
+  assert.equal(GRAPHICS_PRESET_SPECS.ultra.shadowMapSize, 4096);
+
+  // Render scale (75%-150%) and exposure (0.6-1.6) clamping
+  assert.equal(clampRenderScale(0.2), 0.75);
+  assert.equal(clampRenderScale(2.5), 1.5);
+  assert.equal(clampRenderScale(1.23), 1.25);
+  assert.equal(clampRenderScale(NaN, 1.0), 1.0);
+  assert.equal(clampExposure(0.1), 0.6);
+  assert.equal(clampExposure(3.0), 1.6);
+  assert.equal(clampExposure(1.12), 1.1);
+
+  // AA resolution with MSAA fallback to SMAA when WebGL2 MSAA unavailable
+  assert.equal(resolveAaMode('auto', 'low', true), 'none');
+  assert.equal(resolveAaMode('auto', 'medium', true), 'smaa');
+  assert.equal(resolveAaMode('auto', 'high', true), 'msaa4');
+  assert.equal(resolveAaMode('auto', 'high', false), 'smaa');
+  assert.equal(resolveAaMode('msaa4', 'medium', false), 'smaa');
+
+  // Anisotropy uses hardware max on Medium/High/Ultra and caps at 4 on Low
+  assert.equal(resolveTextureAnisotropy(16, 'low'), 4);
+  assert.equal(resolveTextureAnisotropy(16, 'medium'), 16);
+  assert.equal(resolveTextureAnisotropy(16, 'high'), 16);
+  assert.equal(resolveTextureAnisotropy(16, 'ultra'), 16);
+
+  // Radial speed blur is zero at low speed/rest or disabled, ramps with speed & nitrous
+  assert.equal(computeSpeedRadialBlur(0, false, true), 0);
+  assert.equal(computeSpeedRadialBlur(0.5, false, true), 0);
+  assert.equal(computeSpeedRadialBlur(1.0, true, false), 0);
+  const fastBlur = computeSpeedRadialBlur(1.0, false, true);
+  const nitroBlur = computeSpeedRadialBlur(1.0, true, true);
+  assert.ok(fastBlur > 0.1 && fastBlur < nitroBlur);
+  assert.ok(nitroBlur <= 1.0);
+
+  // Applying a preset updates settings store fields without touching key bindings / camera
+  const base = createDefaultSettings();
+  const customized = { ...base, cameraView: 'cockpit' as const, exposure: 1.25 };
+  const ultra = applyGraphicsPresetToSettings(customized, 'ultra');
+  assert.equal(ultra.qualityPreset, 'ultra');
+  assert.equal(ultra.renderScale, 1.25);
+  assert.equal(ultra.exposure, 1.25);
+  assert.equal(ultra.cameraView, 'cockpit');
+  assert.equal(ultra.postFx.enabled, true);
+  assert.equal(ultra.postFx.bloom, true);
+  assert.equal(ultra.postFx.filmGrain, true);
+
+  const low = applyGraphicsPresetToSettings(ultra, 'low');
+  assert.equal(low.qualityPreset, 'low');
+  assert.equal(low.renderScale, 0.85);
+  assert.equal(low.postFx.enabled, false);
+  assert.equal(low.postFx.bloom, false);
+
+  // Settings normalize cleanly from malformed storage
+  const norm = normalizeSaveState(createDefaultSave());
+  assert.equal(norm.qualityPreset, 'medium');
+  assert.equal(SETTINGS_STORAGE_KEY, 'rc_settings_v1');
+  const normUltraSave = normalizeSaveState({ ...createDefaultSave(), qualityPreset: 'ultra' });
+  assert.equal(normUltraSave.qualityPreset, 'ultra');
+});
+
+test('Task V3 & V4: PMREM probe cadence, asset manifest normalization/progress, and valid test .glb', () => {
+  // V3: PMREM sky probe refresh interval scales with preset
+  assert.equal(getEnvRefreshIntervalSec('low'), 0);
+  assert.equal(getEnvRefreshIntervalSec('medium'), 5.0);
+  assert.equal(getEnvRefreshIntervalSec('high'), 3.5);
+  assert.equal(getEnvRefreshIntervalSec('ultra'), 2.0);
+
+  // V4: manifest normalization handles malformed input and preserves decoder config
+  const emptyManifest = normalizeAssetManifest(null);
+  assert.equal(emptyManifest.version, 1);
+  assert.equal(emptyManifest.basePath, './assets/');
+  assert.equal(emptyManifest.decoders.meshopt, true);
+  assert.equal(emptyManifest.assets.length, 0);
+
+  const rawManifest = JSON.parse(readFileSync(join(process.cwd(), 'public/assets/manifest.json'), 'utf8'));
+  const manifest = normalizeAssetManifest(rawManifest);
+  assert.equal(manifest.version, 1);
+  assert.equal(manifest.basePath, './assets/');
+  assert.ok(manifest.assets.length >= 1);
+  const beacon = manifest.assets.find((a) => a.id === 'test_prop_beacon');
+  assert.ok(beacon, 'Expected test_prop_beacon entry in manifest');
+  assert.equal(beacon.kind, 'glb');
+
+  // Relative URL resolution works both for browser HTTP and Electron file://
+  assert.equal(resolveAssetUrl('./assets/', 'test-prop.glb'), './assets/test-prop.glb');
+  assert.equal(resolveAssetUrl('./assets', './props/cone.glb'), './assets/props/cone.glb');
+  assert.equal(resolveAssetUrl('./assets/', 'https://example.com/a.glb'), 'https://example.com/a.glb');
+
+  // Weighted progress calculation clamps cleanly
+  assert.equal(computeWeightedAssetProgress([], {}), 1);
+  const weighted = [
+    { id: 'a', url: 'a.glb', kind: 'glb' as const, compression: 'none' as const, weight: 1, optional: false },
+    { id: 'b', url: 'b.glb', kind: 'glb' as const, compression: 'meshopt' as const, weight: 3, optional: false },
+  ];
+  assert.equal(computeWeightedAssetProgress(weighted, { a: 1, b: 0 }), 0.25);
+  assert.equal(computeWeightedAssetProgress(weighted, { a: 1, b: 2 }), 1);
+  assert.equal(computeWeightedAssetProgress(weighted, { a: -1, b: 0.5 }), 0.375);
+
+  // Actual test-prop.glb file has valid glTF 2.0 binary header and matching byte length
+  const glbPath = join(process.cwd(), 'public/assets', beacon.url);
+  const glbBuf = readFileSync(glbPath);
+  assert.equal(glbBuf.toString('ascii', 0, 4), 'glTF');
+  assert.equal(glbBuf.readUInt32LE(4), 2);
+  assert.equal(glbBuf.readUInt32LE(8), glbBuf.length);
+  assert.ok(glbBuf.length > 200);
+});
+
+test('Task V5: world PBR descriptors, KTX2 swap URLs, shadow configs, horizon haze, sun glare & building detail budget', () => {
+  const expectedIds = [
+    'asphalt',
+    'sidewalk',
+    'curb',
+    'grass',
+    'facade_glass',
+    'facade_brick',
+    'facade_industrial',
+    'facade_limestone',
+  ] as const;
+
+  for (const id of expectedIds) {
+    const desc = WORLD_SURFACE_DESCRIPTORS[id];
+    assert.ok(desc, `Missing descriptor for ${id}`);
+    assert.ok(desc.tileMeters > 0);
+    assert.ok(desc.normalScale > 0);
+    assert.ok(desc.roughness >= 0 && desc.roughness <= 1);
+    assert.ok(desc.metalness >= 0 && desc.metalness <= 1);
+    const urls = resolveExternalSurfaceUrls('./assets', id);
+    assert.match(urls.albedo ?? '', /\.ktx2$/);
+    assert.match(urls.normal ?? '', /\.ktx2$/);
+    assert.match(urls.roughness ?? '', /\.ktx2$/);
+  }
+
+  // Soft & higher-res shadows on High / Ultra with building shadow casting
+  const shLow = getShadowPresetConfig('low');
+  const shMed = getShadowPresetConfig('medium');
+  const shHigh = getShadowPresetConfig('high');
+  const shUltra = getShadowPresetConfig('ultra');
+  assert.equal(shLow.mapSize, 0);
+  assert.equal(shMed.mapSize, 1024);
+  assert.equal(shMed.castBuildings, false);
+  assert.equal(shHigh.mapSize, 2048);
+  assert.equal(shHigh.softPcf, true);
+  assert.equal(shHigh.castBuildings, true);
+  assert.equal(shUltra.mapSize, 4096);
+  assert.ok(shUltra.radius > shHigh.radius && shHigh.radius > shMed.radius);
+
+  // Sun glare gated strictly to High / Ultra and responds to view angle, elevation & night
+  assert.equal(getSunGlareStrength('low'), 0);
+  assert.equal(getSunGlareStrength('medium'), 0);
+  assert.ok(getSunGlareStrength('high') > 0);
+  assert.ok(getSunGlareStrength('ultra') > getSunGlareStrength('high'));
+  assert.equal(computeSunGlareFactor(-0.5, 0.25, 0, 0.42), 0); // facing away
+  assert.equal(computeSunGlareFactor(0.95, 0.25, 0.98, 0.42), 0); // midnight
+  assert.equal(computeSunGlareFactor(0.95, -0.2, 0.2, 0.42), 0); // sun below horizon
+  const lowSunGlare = computeSunGlareFactor(0.98, 0.16, 0.1, 0.42);
+  const noonGlare = computeSunGlareFactor(0.98, 0.92, 0.0, 0.42);
+  assert.ok(lowSunGlare > 0.2);
+  assert.ok(lowSunGlare > noonGlare * 0.8);
+
+  // Horizon haze strengthens at sunset and scales up on higher presets
+  assert.ok(
+    getHorizonHazeStrength('high', 1.0, 0.2) > getHorizonHazeStrength('low', 1.0, 0.2),
+  );
+  assert.ok(
+    getHorizonHazeStrength('medium', 1.0, 0.1) > getHorizonHazeStrength('medium', 0.0, 0.1),
+  );
+  assert.ok(
+    getHorizonHazeStrength('high', 0.0, 1.0) < getHorizonHazeStrength('high', 0.5, 0.0),
+  );
+
+  // Architectural building details gated off on Low, on for Medium+
+  assert.deepEqual(getBuildingDetailBudget('low'), {
+    showHvac: false,
+    showAwnings: false,
+    showBladeSigns: false,
+  });
+  assert.deepEqual(getBuildingDetailBudget('high'), {
+    showHvac: true,
+    showAwnings: true,
+    showBladeSigns: true,
+  });
+  // Keep glass curtain-wall metalness moderate so shaded daytime faces don't collapse to black
+  assert.ok(WORLD_SURFACE_DESCRIPTORS.facade_glass.metalness < 0.35);
+});
+
+test('Task V6: save JSON export/import keeps format, validates inputs, migrates legacy saves, and formats Electron path', () => {
+  const fresh = createDefaultSave();
+  fresh.playerName = 'VanceRunner';
+  fresh.cash = 42500;
+  fresh.eventsWon = 9;
+  fresh.own[1] = 1;
+  fresh.bl[0] = 1;
+
+  // Export preserves exact SaveState format with top-level version field
+  const json = exportSaveToJson(fresh);
+  const parsed = JSON.parse(json) as Record<string, unknown>;
+  assert.equal(parsed.version, SAVE_VERSION);
+  assert.equal(parsed.cash, 42500);
+  assert.equal(parsed.playerName, 'VanceRunner');
+
+  // Round-trip import succeeds without migration
+  const roundTrip = validateAndMigrateImportedSave(json);
+  assert.equal(roundTrip.ok, true);
+  if (roundTrip.ok) {
+    assert.equal(roundTrip.migrated, false);
+    assert.equal(roundTrip.sourceVersion, SAVE_VERSION);
+    assert.equal(roundTrip.summary.cash, 42500);
+    assert.equal(roundTrip.summary.ownedCars, 2);
+    assert.equal(roundTrip.summary.blacklistDefeated, 1);
+    assert.equal(roundTrip.save.eventsWon, 9);
+  }
+
+  // Legacy v1 (rc3-style) import validates and runs existing migration onto selected car
+  const legacyV1 = JSON.stringify({
+    cash: 15000,
+    own: [1, 1],
+    sel: 0,
+    bl: [1, 0],
+    up: [2, 1, 0, 1, 2],
+    pc: 3,
+  });
+  const legacyRes = validateAndMigrateImportedSave(legacyV1);
+  assert.equal(legacyRes.ok, true);
+  if (legacyRes.ok) {
+    assert.equal(legacyRes.migrated, true);
+    assert.equal(legacyRes.sourceVersion, 1);
+    assert.equal(legacyRes.save.version, SAVE_VERSION);
+    assert.equal(legacyRes.save.cash, 15000);
+    assert.ok(legacyRes.save.carBuilds[CARS[0].id]);
+    assert.equal(legacyRes.save.carBuilds[CARS[0].id].pc, 3);
+    assert.equal(legacyRes.save.own.length, CARS.length);
+  }
+
+  // Invalid / unrelated / future version saves are rejected cleanly
+  assert.equal(validateAndMigrateImportedSave('').ok, false);
+  assert.equal(validateAndMigrateImportedSave('{not-json').ok, false);
+  assert.equal(validateAndMigrateImportedSave('[]').ok, false);
+  assert.equal(validateAndMigrateImportedSave('{"foo":"bar"}').ok, false);
+  assert.equal(validateAndMigrateImportedSave('{"version":3}').ok, false);
+  assert.equal(validateAndMigrateImportedSave('{"version":99,"cash":100}').ok, false);
+  assert.equal(validateAndMigrateImportedSave('{"version":3,"cash":-50}').ok, false);
+  assert.equal(validateAndMigrateImportedSave('{"version":3,"cash":10,"own":"bad"}').ok, false);
+  assert.equal(validateAndMigrateImportedSave('{"version":3,"cash":10,"carBuilds":[]}').ok, false);
+
+  // Export filename sanitization & Electron app-data save path formatting (Windows & POSIX)
+  assert.equal(getExportSaveFilename('Ace Driver!'), 'redline-city-save-ace-driver.json');
+  assert.equal(
+    formatDesktopSaveFilePath('C:\\Users\\Alice\\AppData\\Roaming\\Redline City\\saves\\'),
+    'C:\\Users\\Alice\\AppData\\Roaming\\Redline City\\saves\\rc4.json',
+  );
+  assert.equal(
+    formatDesktopSaveFilePath('/home/alice/.config/Redline City/saves'),
+    '/home/alice/.config/Redline City/saves/rc4.json',
+  );
 });

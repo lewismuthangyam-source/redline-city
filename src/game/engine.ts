@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GameAudio, type TrafficAudioInput } from './audio';
 import type { MusicAddResult } from './myMusic';
 import type { MusicPursuitBehavior, MusicSourceMode } from './myMusicLogic';
@@ -19,18 +18,24 @@ import {
   HEAT_BOUNTY_TICK,
   LANDMARKS,
   NAMED_ROUTES,
+  PAINT_FINISH_ORDER,
   PAINT_SWATCHES,
+  PHOTO_FILTER_PRESETS,
   PROLOGUE_SCENES,
+  RIM_SIZE_OPTIONS,
   RIVER_Z,
   TUNING,
+  UNDERGLOW_SWATCHES,
   UPGRADE_COSTS,
   WHEEL_STYLES,
   WORLD_PLACES,
 } from './constants';
+import { resolveCarShapeSpec } from './carDimensions';
 import { type DayNightState, evaluateDayNightState, getMoonIllumination, normalizeClockHour } from './dayNight';
 import {
   type AnyVehicleSilhouette,
   type CarMeshUserData,
+  type CockpitRig,
   type GroundMaterialPack,
   type MoonRig,
   type SharedSceneMaterials,
@@ -38,6 +43,7 @@ import {
   type StarfieldRig,
   type TrafficSignalNode,
   CityWorldSystem,
+  DistantVehicleInstancer,
   ExhaustNitroPool,
   SHARED_BOX_GEO,
   SkidPool,
@@ -45,11 +51,13 @@ import {
   StreetLampSystem,
   animateCarWheels,
   applyHullDamageDeform,
+  applyPaintFinishToMaterial,
   createAsphaltDetailTextures,
   createBridgesAndWater,
   createBroadcastTowerMesh,
   createBuildingAssets,
   createCarGroup,
+  createCockpitRig,
   createGarageShowroom,
   createGateMesh,
   createGroundMaterials,
@@ -75,6 +83,8 @@ import {
   flashCopLights,
   getVehicleRenderCounters,
   resetVehicleRenderCounters,
+  selectNearestShadowCasterIndices,
+  setCarCastShadow,
   setPatrolLightsOff,
   updateCarLights,
   updateTrafficSignalPool,
@@ -95,23 +105,64 @@ import {
   stepVerticalSurface,
 } from './roadGraph';
 import {
+  DRAG_BLOWUP_LIMIT_SEC,
+  DRAG_LANE_OFFSETS,
   applyPickedMarker,
+  buildPhotoFilterCss,
+  cloneCarBuild,
   computeAutoTransmission,
+  computeCameraProfile,
   computeCarStats,
   computeDragAccelFactor,
+  computeDriftMedalTargets,
+  computeDriftStep,
+  computeManualTransmission,
+  computeSpikeStripLayout,
+  evaluateDriftResult,
   evaluateGearShift,
   evaluateHeatEscalation,
   evaluateRivalGate,
   generateBlacklistMarkers,
+  getCarBuild,
   getEffectiveUnlockedBoroughs,
   getRhinoTier,
   getUnlockedBoroughCount,
   isCarSelectable,
   nextBlacklistChallenge,
+  normalizeSaveState,
+  rankSpeedtrapEntrants,
   reduceHeatOnVisualChange,
   resolveBustedOutcome,
+  stepDragRedlineTimer,
 } from './rules';
 import { loadSave, persistSave } from './save';
+import { AssetPipeline, type AssetLoadProgress } from './assets';
+import { PostProcessingPipeline } from './postProcessing';
+import {
+  CAMERA_VIEW_LABELS,
+  DEFAULT_KEY_BINDINGS,
+  GRAPHICS_PRESET_SPECS,
+  KEY_ACTION_META,
+  applyGraphicsPresetToSettings,
+  applyKeyRebind,
+  clampExposure,
+  clampRenderScale,
+  computeMirrorViewport,
+  cycleCameraView,
+  formatKeyLabel,
+  getEnvRefreshIntervalSec,
+  isMirrorEnabledForPreset,
+  loadSettings,
+  normalizeKeyInput,
+  persistSettings,
+  resolveTextureAnisotropy,
+} from './settings';
+import {
+  computeSunGlareFactor,
+  getHorizonHazeStrength,
+  getShadowPresetConfig,
+  getSunGlareStrength,
+} from './worldMaterials';
 import {
   STREET_RACER_HANDLES,
   type StreetRacerState,
@@ -176,8 +227,26 @@ import {
   isUnderBridge,
   randRange,
 } from './terrain';
+import {
+  MAP_WORLD_SPAN,
+  computeMinimapNorthPos,
+  computeMinimapViewRangeM,
+  computeRoadGpsRoute,
+  getDeterministicHidingSpots,
+  getDeterministicRepairBays,
+  pinToMinimapRim,
+  worldToMinimapLocal,
+} from './mapData';
+import {
+  drawMapPoiIcon,
+  drawPlayerHeadingArrow,
+  getStaticCityMapCanvas,
+} from './mapRenderer';
 import type {
   ArrestSnapshot,
+  CameraViewMode,
+  CarSheetCameraPreset,
+  CarSheetDebugState,
   CarVisualConfig,
   ChallengeEvent,
   CopVariant,
@@ -185,17 +254,28 @@ import type {
   EngineSoundType,
   EventType,
   GameScreenState,
+  GameSettings,
   GamepadStatus,
   GpsTarget,
   HudSnapshot,
+  KeyActionId,
   MarkerPickerState,
+  MirrorViewportRect,
+  PaintFinish,
+  PhotoFilterPreset,
+  PhotoModeSnapshot,
   QualityPreset,
   RaceResultSnapshot,
+  RaceStandingEntry,
+  RimSizeInches,
   RoadLevel,
   SaveState,
   ShopMode,
   ToastMessage,
   TrafficDensity,
+  AntiAliasMode,
+  PostFxSettings,
+  TransmissionMode,
   TuningConfig,
   WorldPlace,
 } from './types';
@@ -307,6 +387,9 @@ interface RivalUnit {
   hp: number;
   bc: number;
   level: RoadLevel;
+  name: string;
+  sp: number[];
+  finTime: number;
   m: THREE.Group;
 }
 
@@ -323,6 +406,9 @@ interface RaceRuntime {
   laps: number;
   diff: number;
   sp: number[];
+  driftSections: boolean[];
+  driftBankedScore: number;
+  driftTargets: { gold: number; silver: number; bronze: number };
   tl: number;
   i: number;
   s: 'cd' | 'go' | 'done';
@@ -345,6 +431,7 @@ interface Obstacle {
   hit: number;
   dx: number;
   dz: number;
+  halfSpan?: number;
 }
 
 interface PursuitBreaker {
@@ -372,6 +459,10 @@ const MILESTONES: Array<{ label: string; check: (e: RedlineEngine) => boolean }>
 
 const _camTarget = new THREE.Vector3();
 const _lookTarget = new THREE.Vector3();
+const _mirrorLookTarget = new THREE.Vector3();
+const _photoTarget = new THREE.Vector3();
+const _photoForward = new THREE.Vector3();
+const _photoRight = new THREE.Vector3();
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -386,6 +477,64 @@ function detectSoftwareWebGL(): boolean {
     return true;
   }
 }
+
+interface CarSheetEntry {
+  carId: string;
+  label: string;
+  category: 'player' | 'civilian' | 'police';
+  silhouette: AnyVehicleSilhouette;
+  colorHex: number;
+  bodyScale?: [number, number, number];
+  kind: 'player' | 'traffic' | 'cop';
+  manufacturer?: (typeof CARS)[number]['manufacturer'];
+  spoiler?: boolean;
+  copVariant?: CopVariant;
+  hasRoofBeacon?: boolean;
+  hasCargoBox?: boolean;
+  isBus?: boolean;
+}
+
+const CAR_SHEET_ENTRIES: CarSheetEntry[] = [
+  ...CARS.map((c) => ({
+    carId: c.id,
+    label: `${c.manufacturer} ${c.name}`,
+    category: 'player' as const,
+    silhouette: c.silhouette,
+    colorHex: c.color,
+    bodyScale: c.bodyScale,
+    kind: 'player' as const,
+    manufacturer: c.manufacturer,
+    spoiler: c.spoiler ?? true,
+  })),
+  ...CIVILIAN_SPECS.map((c) => ({
+    carId: c.id,
+    label: c.label,
+    category: 'civilian' as const,
+    silhouette: c.silhouette,
+    colorHex: c.colors[0],
+    bodyScale: c.bodyScale,
+    kind: 'traffic' as const,
+    hasRoofBeacon: c.hasRoofBeacon,
+    hasCargoBox: c.hasCargoBox,
+    isBus: c.isBus,
+  })),
+  ...(Object.keys(COP_VARIANT_SPECS) as CopVariant[]).map((v) => {
+    const p = COP_VARIANT_SPECS[v];
+    return {
+      carId: `cop-${p.variant}`,
+      label: p.label,
+      category: 'police' as const,
+      silhouette: p.silhouette,
+      colorHex: p.baseColor,
+      bodyScale: p.bodyScale,
+      kind: 'cop' as const,
+      copVariant: p.variant,
+      spoiler: p.spoiler,
+    };
+  }),
+];
+
+const CAR_SHEET_CAM_PRESETS: CarSheetCameraPreset[] = ['orbit', 'side', 'front', 'rear'];
 
 export class RedlineEngine {
   private container: HTMLElement;
@@ -414,9 +563,19 @@ export class RedlineEngine {
   private envSkyScene: THREE.Scene;
   private envSkyMat: THREE.MeshBasicMaterial;
   private envTopSphereMat: THREE.MeshBasicMaterial;
+  private envGroundMat: THREE.MeshBasicMaterial;
+  private envSunDisc: THREE.Mesh;
+  private envSunDiscMat: THREE.MeshBasicMaterial;
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private lastEnvRefreshMs = -99999;
   private lastEnvClockHour = NaN;
+  private assetPipeline!: AssetPipeline;
+  private loadedAssetIds: string[] = [];
+  private failedAssetIds: string[] = [];
+  private testGlbProp: THREE.Object3D | null = null;
+  private _sunGlareDir = new THREE.Vector3();
+  private _sunGlareWorld = new THREE.Vector3();
+  private _camFwd = new THREE.Vector3();
   private dayNight: DayNightState;
   private highBeamsOn = false;
   private hudVisible = true;
@@ -478,6 +637,15 @@ export class RedlineEngine {
   private lastRenderTris = 0;
   private lastVehicleRenderCalls = 0;
   private lastVehicleRenderTris = 0;
+  private lastVehLod0Avg = 0;
+  private lastVehLod1Avg = 0;
+  private lastVehLod2Avg = 0;
+  private lastVehLod0Count = 0;
+  private lastVehLod1Count = 0;
+  private lastVehLod2Count = 0;
+  private distantVehicles!: DistantVehicleInstancer;
+  private shadowCandMeshes: THREE.Group[] = [];
+  private shadowCandDistSq: number[] = [];
   private trafficAudioScratch: TrafficAudioInput[] = Array.from({ length: 6 }, () => ({
     x: 0,
     z: 0,
@@ -496,6 +664,43 @@ export class RedlineEngine {
 
   // Screen, Story & Cutscene state
   public save: SaveState;
+  public settings: GameSettings;
+  private mirrorCamera: THREE.PerspectiveCamera;
+  private mirrorAspect = 3.2;
+  private mirrorRect: MirrorViewportRect = { x: 0, y: 0, w: 260, h: 78 };
+  private mirrorVisible = false;
+  private cockpitRig: CockpitRig;
+  private lookBackHeld = false;
+  private manualGear = 1;
+  private revLimiterActive = false;
+  private shiftHint: 'up' | 'down' | null = null;
+  private photoOrbitYaw = 0.72;
+  private photoOrbitPitch = 0.24;
+  private photoOrbitDist = 7.4;
+  private photoPanX = 0;
+  private photoPanY = 0.9;
+  private photoPanZ = 0;
+  private photoFov = 58;
+  private photoClockHour = 17.0;
+  private photoFilterPreset: PhotoFilterPreset = 'none';
+  private photoVignette = 0.2;
+  private photoSaturation = 1.0;
+  private photoContrast = 1.0;
+  private photoWarmth = 0.0;
+  private photoLastSaved: string | null = null;
+  private photoPrevTimeScale = 1;
+  private photoPrevClockHour = 17.0;
+  private photoPrevTimeLocked = false;
+  private photoPrevFov = 65;
+  private photoPrevHudVisible = true;
+  private fpsFrames = 0;
+  private fpsWindowStartMs = 0;
+  private measuredFps = 0;
+  private measuredFrameTimeMs = 0;
+  private measuredRenderTimeMs = 0;
+  private hardwareMaxAniso = 1;
+  private activeShadowMapSize = 0;
+  private postFx!: PostProcessingPipeline;
   public screen: GameScreenState = 'intro';
   private shopMode: ShopMode = 'safehouse';
   private overlayReturnTarget: 'menu' | 'playing' | 'paused' = 'menu';
@@ -539,6 +744,7 @@ export class RedlineEngine {
   private currentRpmRatio = 0.16;
   private drafting = false;
   private driftScore = 0;
+  private driftChain = 1;
   private driftClearTimer = 0;
   private skidTimer = 0;
   private bodyRoll = 0;
@@ -550,6 +756,9 @@ export class RedlineEngine {
   private exhaustParticleCd = 0;
   private nitroParticleCd = 0;
   private debugGarageBody: AnyVehicleSilhouette | null = null;
+  private carSheetActive = false;
+  private carSheetIndex = 0;
+  private carSheetCamPreset: CarSheetCameraPreset = 'orbit';
 
   // Gamepad input state
   private gpStatus: GamepadStatus = { connected: false, label: '', isWheel: false };
@@ -563,9 +772,16 @@ export class RedlineEngine {
   private gpPrevDown = false;
   private gpPrevPause = false;
 
-  // Drag manual gearbox
+  // Drag manual gearbox & lane-snapping
   private dragGear = 1;
   private shiftBoost = 0;
+  private dragLane: 0 | 1 = 1;
+  private dragBaseX = 0;
+  private dragBaseZ = 0;
+  private dragStripHeading = 0;
+  private dragSteerPrev: -1 | 0 | 1 = 0;
+  private dragRedlineTime = 0;
+  private dragEngineBlown = false;
 
   // Pursuit state
   public heat = 0;
@@ -598,7 +814,7 @@ export class RedlineEngine {
   private obTimer = 20;
   private rrTimer = 30;
   private copHold = 0;
-  private tireBlown = 0;
+  private tireBlown = false;
   private heliLocked = false;
   private swoopTimer = 10;
   private dust = 0;
@@ -614,6 +830,11 @@ export class RedlineEngine {
   private finaleActive = false;
   private goal: { x: number; z: number } | null = null;
   private gpsTarget: Omit<GpsTarget, 'dist'> | null = null;
+  private gpsRoutePoints: Array<[number, number]> | null = null;
+  private gpsRouteDistM: number | null = null;
+  private gpsRouteKey = '';
+  private gpsRouteLastX = NaN;
+  private gpsRouteLastZ = NaN;
   private nearbyPlace: WorldPlace | null = null;
   private garageExitCooldown = 0;
   private markerPicker: MarkerPickerState | null = null;
@@ -657,6 +878,8 @@ export class RedlineEngine {
     this.container = container;
     this.onSnapshot = onSnapshot;
     this.save = loadSave();
+    this.settings = loadSettings();
+    this.save.qualityPreset = this.settings.qualityPreset;
     this.audio = new GameAudio((ev) => {
       if (ev.type === 'track') {
         this.musicToastT = 4.0;
@@ -667,44 +890,62 @@ export class RedlineEngine {
     });
     this.isSoftwareGl = detectSoftwareWebGL();
 
+    const initW = container.clientWidth || window.innerWidth;
+    const initH = container.clientHeight || window.innerHeight;
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    const initPr = this.getEffectivePixelRatio();
+    this.renderer.setPixelRatio(initPr);
+    this.renderer.setSize(initW, initH);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.94;
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.toneMappingExposure = 0.94 * this.settings.exposure;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && this.settings.qualityPreset !== 'low';
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.domElement.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block';
     this.renderer.domElement.dataset.testid = 'game-canvas';
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    const aspect = (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight);
+    const aspect = initW / Math.max(1, initH);
     this.camera = new THREE.PerspectiveCamera(65, aspect, 0.5, 950);
+    computeMirrorViewport(initW, initH, this.mirrorRect);
+    this.mirrorAspect = this.mirrorRect.w / Math.max(1, this.mirrorRect.h);
+    this.mirrorCamera = new THREE.PerspectiveCamera(58, this.mirrorAspect, 0.5, 420);
+    this.cockpitRig = createCockpitRig();
+    this.camera.add(this.cockpitRig.group);
+    this.scene.add(this.camera);
 
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.envRenderTarget = this.pmrem.fromScene(new RoomEnvironment(), 0.04);
-    this.scene.environment = this.envRenderTarget.texture;
-    this.scene.environmentIntensity = 0.28;
-
     this.envSkyScene = new THREE.Scene();
     this.envSkyMat = new THREE.MeshBasicMaterial({ color: 0xb97e47, side: THREE.BackSide });
     this.envTopSphereMat = new THREE.MeshBasicMaterial({ color: 0x2c3d52, side: THREE.BackSide });
-    const envLower = new THREE.Mesh(new THREE.SphereGeometry(20, 12, 8), this.envSkyMat);
-    const envUpper = new THREE.Mesh(new THREE.SphereGeometry(19, 12, 6, 0, Math.PI * 2, 0, Math.PI * 0.55), this.envTopSphereMat);
-    this.envSkyScene.add(envLower, envUpper);
+    this.envGroundMat = new THREE.MeshBasicMaterial({ color: 0x1b1d24, side: THREE.BackSide });
+    this.envSunDiscMat = new THREE.MeshBasicMaterial({ color: 0xffd2a0 });
+    const envHorizon = new THREE.Mesh(new THREE.SphereGeometry(20, 16, 10), this.envSkyMat);
+    const envUpper = new THREE.Mesh(new THREE.SphereGeometry(19, 16, 8, 0, Math.PI * 2, 0, Math.PI * 0.52), this.envTopSphereMat);
+    const envGround = new THREE.Mesh(
+      new THREE.SphereGeometry(18.5, 16, 6, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5),
+      this.envGroundMat,
+    );
+    this.envSunDisc = new THREE.Mesh(new THREE.CircleGeometry(3.2, 20), this.envSunDiscMat);
+    this.envSunDisc.position.set(-6, 8, 12);
+    this.envSunDisc.lookAt(0, 0, 0);
+    this.envSkyScene.add(envHorizon, envUpper, envGround, this.envSunDisc);
 
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.hardwareMaxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = resolveTextureAnisotropy(this.hardwareMaxAniso, this.settings.qualityPreset);
     this.dayNight = evaluateDayNightState(
       this.save.clockHour,
       this.save.sunsetTintStrength,
       this.save.moonPhaseIdx,
       this.save.moonBrightness,
     );
+    // Initial sky reflection probe baked immediately from live time-of-day sky
+    this.refreshEnvProbe(this.dayNight, true);
+    this.scene.environmentIntensity = 0.45;
     this.scene.background = new THREE.Color(this.dayNight.skyHorizonHex);
     this.scene.fog = new THREE.Fog(this.dayNight.fogHex, this.dayNight.fogNear, this.dayNight.fogFar);
 
@@ -717,9 +958,7 @@ export class RedlineEngine {
 
     this.sunLight = new THREE.DirectionalLight(this.dayNight.shadowLightHex, this.dayNight.shadowLightIntensity);
     this.sunLight.position.set(-45, 55, 65);
-    this.sunLight.castShadow = !this.isSoftwareGl && this.save.qualityPreset !== 'low';
-    const shRes = this.save.qualityPreset === 'high' ? 1024 : 512;
-    this.sunLight.shadow.mapSize.set(shRes, shRes);
+    this.applyShadowPreset(this.settings.qualityPreset);
     this.sunLight.shadow.camera.near = 10;
     this.sunLight.shadow.camera.far = 220;
     this.sunLight.shadow.camera.left = -68;
@@ -740,6 +979,12 @@ export class RedlineEngine {
     this.scene.add(this.policeStrobeLight);
 
     this.mats = createSharedMaterials();
+    this.distantVehicles = new DistantVehicleInstancer(
+      this.scene,
+      this.mats.glowTex,
+      this.mats.contactShadowMat,
+    );
+    this.assetPipeline = new AssetPipeline(this.renderer);
 
     this.skyDome = createSkyDomeRig(this.scene);
     this.starfield = createStarfieldPoints(this.scene, this.isSoftwareGl ? 320 : 760);
@@ -757,7 +1002,7 @@ export class RedlineEngine {
     );
     this.ground = new THREE.Mesh(
       groundGeo,
-      this.save.qualityPreset === 'low' ? this.groundMats.lowMat : this.groundMats.standardMat,
+      this.settings.qualityPreset === 'low' ? this.groundMats.lowMat : this.groundMats.standardMat,
     );
     this.ground.receiveShadow = true;
     this.scene.add(this.ground);
@@ -811,7 +1056,18 @@ export class RedlineEngine {
     });
 
     this.buildingAssets = createBuildingAssets(maxAniso);
-    this.cityWorld = new CityWorldSystem(this.scene, this.buildingAssets);
+    this.cityWorld = new CityWorldSystem(this.scene, this.buildingAssets, maxAniso);
+    this.cityWorld.setBuildingCastShadows(
+      !this.isSoftwareGl && getShadowPresetConfig(this.settings.qualityPreset).castBuildings,
+    );
+    this.postFx = new PostProcessingPipeline(
+      this.renderer,
+      this.scene,
+      this.camera,
+      this.isSoftwareGl,
+    );
+    this.postFx.setSize(initW, initH, initPr);
+    this.postFx.applySettings(this.settings, this.settings.qualityPreset);
     this.stations = [0, 1, 2].map(() => createRepairStationMesh(this.scene, this.mats.glowTex));
     this.placeMeshes = WORLD_PLACES.map((p) => createWorldPlaceMesh(this.scene, p, this.mats.glowTex));
     this.broadcastTower = createBroadcastTowerMesh(this.scene, this.mats.glowTex);
@@ -851,6 +1107,7 @@ export class RedlineEngine {
       const spec = CIVILIAN_SPECS[civIdx];
       const colorHex = spec.colors[i % spec.colors.length];
       const m = createCarGroup(this.scene, this.mats, colorHex, 'traffic', {
+        carId: spec.id,
         silhouette: spec.silhouette,
         bodyScale: spec.bodyScale,
         hasRoofBeacon: spec.hasRoofBeacon,
@@ -962,6 +1219,7 @@ export class RedlineEngine {
       }
       this.py = groundHeight(this.px, this.pz);
       this.introStage = 3;
+      this.save.modeChosen = true;
       this.save.prologueDone = true;
       this.cityWorld.resetCache();
       this.syncCityBlocks();
@@ -973,9 +1231,13 @@ export class RedlineEngine {
       this.px = 0;
       this.pz = 0;
       this.introStage = 3;
+      this.save.modeChosen = true;
       this.save.prologueDone = true;
       this.ch = 0.68;
       this.screen = 'garage';
+      if (params.get('carsheet') === '1') {
+        this.carSheetActive = true;
+      }
       this.lastVisualSignature = '';
       this.applyCarVisuals();
       this.syncBodyDataset();
@@ -1046,9 +1308,13 @@ export class RedlineEngine {
   private handleResize = (): void => {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
+    const pr = this.getEffectivePixelRatio();
+    this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h);
+    this.postFx.setSize(w, h, pr);
     this.camera.aspect = w / Math.max(1, h);
     this.camera.updateProjectionMatrix();
+    computeMirrorViewport(w, h, this.mirrorRect);
   };
 
   private handleBlur = (): void => {
@@ -1073,6 +1339,7 @@ export class RedlineEngine {
 
   private clearHeldInputs(): void {
     this.keys = {};
+    this.lookBackHeld = false;
     this.touchLeft = false;
     this.touchRight = false;
     this.touchGas = false;
@@ -1082,16 +1349,53 @@ export class RedlineEngine {
     this.touchBreaker = false;
   }
 
+  private matchesAction(action: KeyActionId, normalizedKey: string): boolean {
+    const bound = this.settings.keyBindings[action] ?? DEFAULT_KEY_BINDINGS[action];
+    return bound === normalizedKey;
+  }
+
+  private isArrowBoundToAnotherAction(arrowKey: string, ownAction: KeyActionId): boolean {
+    for (let i = 0; i < KEY_ACTION_META.length; i++) {
+      const id = KEY_ACTION_META[i].id;
+      if (id !== ownAction && this.settings.keyBindings[id] === arrowKey) return true;
+    }
+    return false;
+  }
+
+  private isActionHeld(action: KeyActionId): boolean {
+    const bound = this.settings.keyBindings[action] ?? DEFAULT_KEY_BINDINGS[action];
+    if (this.keys[bound]) return true;
+    if (action === 'throttle' && !this.isArrowBoundToAnotherAction('arrowup', action) && this.keys.arrowup) {
+      return true;
+    }
+    if (action === 'brake' && !this.isArrowBoundToAnotherAction('arrowdown', action) && this.keys.arrowdown) {
+      return true;
+    }
+    if (action === 'steerLeft' && !this.isArrowBoundToAnotherAction('arrowleft', action) && this.keys.arrowleft) {
+      return true;
+    }
+    if (action === 'steerRight' && !this.isArrowBoundToAnotherAction('arrowright', action) && this.keys.arrowright) {
+      return true;
+    }
+    if (action === 'handbrake' && bound === 'shift' && this.keys.x) {
+      return true;
+    }
+    return false;
+  }
+
   private handleKeyDown = (e: KeyboardEvent): void => {
     // Allow typing inside online chat / racer name inputs cleanly
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
-    const k = e.key.toLowerCase();
+    const k = e.key === 'Spacebar' ? ' ' : e.key.toLowerCase();
     this.keys[k] = true;
-    if (k.startsWith('arrow') || k === ' ') e.preventDefault();
+    if (k.startsWith('arrow') || k === ' ' || k === 'tab') {
+      if (this.screen !== 'menu' || k !== 'tab') e.preventDefault();
+    }
 
     if (this.screen === 'intro') {
+      if (this.introStage >= 2 && !this.save.modeChosen) return;
       this.advanceIntro();
       return;
     }
@@ -1116,12 +1420,23 @@ export class RedlineEngine {
       return;
     }
 
-    if (k === 'm') {
+    if (this.screen === 'photomode') {
+      if (k === 'escape' || this.matchesAction('photoMode', k)) {
+        e.preventDefault();
+        this.exitPhotoMode();
+      }
+      return;
+    }
+
+    if (k === 'm' && this.screen === 'menu') {
       this.toggleMute();
       return;
     }
 
-    if (k === 'n' && (this.screen === 'playing' || this.screen === 'paused' || this.screen === 'garage')) {
+    if (
+      this.matchesAction('nextTrack', k) &&
+      (this.screen === 'playing' || this.screen === 'paused' || this.screen === 'garage')
+    ) {
       this.skipRadioTrack();
       return;
     }
@@ -1133,15 +1448,15 @@ export class RedlineEngine {
         }
         return;
       }
-      if (k === 'p' || k === 'escape') {
+      if (k === 'escape' || this.matchesAction('pause', k)) {
         this.pauseGame();
         return;
       }
-      if (k === 'g') {
+      if (this.matchesAction('garage', k)) {
         this.openGarage(false, 'safehouse');
         return;
       }
-      if (k === 'l') {
+      if (this.matchesAction('headlightsDuel', k)) {
         const srDist = this.streetRacer
           ? Math.hypot(this.streetRacer.x - this.px, this.streetRacer.z - this.pz)
           : 9999;
@@ -1153,37 +1468,68 @@ export class RedlineEngine {
         }
         return;
       }
-      if (k === 'h') {
-        this.toggleHudVisible();
+      if (this.matchesAction('cycleCamera', k)) {
+        this.cycleCameraView();
         return;
       }
-      if (k === 'b' && this.nearbyPlace && this.heat === 0 && !this.race) {
+      if (this.matchesAction('lookBack', k)) {
+        if (!this.lookBackHeld) {
+          this.lookBackHeld = true;
+          this.camInit = true;
+          this.emitSnapshot(true);
+        }
+        return;
+      }
+      if (this.matchesAction('photoMode', k)) {
+        this.enterPhotoMode();
+        return;
+      }
+      if (this.matchesAction('enterShop', k) && this.nearbyPlace && this.heat === 0 && !this.race) {
         this.enterNearbyPlace();
         return;
       }
-      if (k === 'tab') {
+      if (this.matchesAction('worldMap', k) || (k === 'm' && !this.isArrowBoundToAnotherAction('m', 'worldMap'))) {
         e.preventDefault();
+        this.refreshGpsRoute(true);
         this.openScreen('worldmap', 'playing');
         return;
       }
+      if (this.race?.ty === 'drag' && this.race.s === 'go') {
+        if (this.matchesAction('shiftUp', k)) this.shiftDragGear(1);
+        else if (this.matchesAction('shiftDown', k)) this.shiftDragGear(-1);
+        return;
+      }
+      if (this.settings.transmission === 'manual' && (!this.race || this.race.ty !== 'drag')) {
+        if (this.matchesAction('shiftUp', k)) {
+          this.shiftManualGear(1);
+          return;
+        }
+        if (this.matchesAction('shiftDown', k)) {
+          this.shiftManualGear(-1);
+          return;
+        }
+      }
       if (!this.race) {
-        if (k === '[' || k === ']') {
-          this.adjustLaps(k === ']' ? 1 : -1);
+        if (this.matchesAction('lapsDown', k)) {
+          this.adjustLaps(-1);
+        } else if (this.matchesAction('lapsUp', k)) {
+          this.adjustLaps(1);
         } else if (k === '-' || k === '=') {
           this.adjustDifficulty(k === '=' ? 0.05 : -0.05);
-        } else if (k === 'k') {
+        } else if (this.matchesAction('catchUp', k)) {
           this.toggleCatchUp();
         }
-      } else if (this.race.ty === 'drag' && this.race.s === 'go') {
-        if (k === 'e') this.shiftDragGear(1);
-        else if (k === 'f') this.shiftDragGear(-1);
       }
       return;
     }
 
     if (this.screen === 'paused') {
-      if (k === 'p' || k === 'escape') {
+      if (k === 'escape' || this.matchesAction('pause', k)) {
         this.resumeGame();
+      } else if (this.matchesAction('worldMap', k) || k === 'm') {
+        e.preventDefault();
+        this.refreshGpsRoute(true);
+        this.openScreen('worldmap', 'paused');
       }
       return;
     }
@@ -1195,10 +1541,27 @@ export class RedlineEngine {
       this.screen === 'challenges' ||
       this.screen === 'rapsheet'
     ) {
+      if (this.screen === 'garage') {
+        if (k === 'c') {
+          e.preventDefault();
+          this.cycleCarSheet(e.shiftKey ? -1 : 1);
+          return;
+        }
+        if (k === 'v' && this.carSheetActive) {
+          e.preventDefault();
+          this.cycleCarSheetCamPreset();
+          return;
+        }
+        if ((k === '[' || k === ']') && this.carSheetActive) {
+          e.preventDefault();
+          this.cycleCarSheet(k === '[' ? -1 : 1);
+          return;
+        }
+      }
       if (
         k === 'escape' ||
-        (this.screen === 'garage' && k === 'g') ||
-        (this.screen === 'worldmap' && k === 'tab')
+        (this.screen === 'garage' && this.matchesAction('garage', k)) ||
+        (this.screen === 'worldmap' && (this.matchesAction('worldMap', k) || k === 'm'))
       ) {
         if (k === 'tab') e.preventDefault();
         this.closeOverlay();
@@ -1207,7 +1570,13 @@ export class RedlineEngine {
   };
 
   private handleKeyUp = (e: KeyboardEvent): void => {
-    this.keys[e.key.toLowerCase()] = false;
+    const k = e.key === 'Spacebar' ? ' ' : e.key.toLowerCase();
+    this.keys[k] = false;
+    if (this.matchesAction('lookBack', k) && this.lookBackHeld) {
+      this.lookBackHeld = false;
+      this.camInit = true;
+      this.emitSnapshot(true);
+    }
   };
 
   private pollGamepad(): void {
@@ -1260,6 +1629,13 @@ export class RedlineEngine {
         const dn = !!gp.buttons[13]?.pressed || !!gp.buttons[4]?.pressed;
         if (up && !this.gpPrevUp) this.shiftDragGear(1);
         if (dn && !this.gpPrevDown) this.shiftDragGear(-1);
+        this.gpPrevUp = up;
+        this.gpPrevDown = dn;
+      } else if (this.settings.transmission === 'manual' && this.screen === 'playing') {
+        const up = !!gp.buttons[12]?.pressed;
+        const dn = !!gp.buttons[13]?.pressed;
+        if (up && !this.gpPrevUp) this.shiftManualGear(1);
+        if (dn && !this.gpPrevDown) this.shiftManualGear(-1);
         this.gpPrevUp = up;
         this.gpPrevDown = dn;
       }
@@ -1327,6 +1703,34 @@ export class RedlineEngine {
       this.setIntroStage(2);
       return;
     }
+    if (!this.save.modeChosen) return;
+    this.clearIntroTimers();
+    this.introStage = 3;
+    this.unlockAudio();
+    this.audio.playRev();
+    this.camFlash = 0.7;
+    if (!this.save.prologueDone) {
+      this.prologueIndex = 0;
+      this.prologueStartPlayOnDone = false;
+      this.screen = 'prologue';
+    } else {
+      this.screen = 'menu';
+    }
+    this.syncBodyDataset();
+    this.emitSnapshot(true);
+  }
+
+  public chooseGameMode(mode: 'career' | 'sandbox'): void {
+    if (this.screen !== 'intro') return;
+    const sandbox = mode === 'sandbox';
+    this.save.modeChosen = true;
+    this.save.openWorld = sandbox;
+    this.save.openGarage = sandbox;
+    if (sandbox) {
+      this.save.prologueDone = true;
+    }
+    this.syncLockdownGates(false);
+    persistSave(this.save);
     this.clearIntroTimers();
     this.introStage = 3;
     this.unlockAudio();
@@ -1467,6 +1871,10 @@ export class RedlineEngine {
     this.shopMode = mode;
     this.overlayReturnTarget = fromMenu ? 'menu' : 'playing';
     this.clearHeldInputs();
+    if (mode === 'safehouse' && this.tireBlown) {
+      this.tireBlown = false;
+      this.notifyFeed('Safehouse bay: tires repaired', '#7fe6ff', 1.8);
+    }
     this.ch = 0.65;
     this.screen = 'garage';
     this.syncBodyDataset();
@@ -1477,14 +1885,16 @@ export class RedlineEngine {
     if (!this.nearbyPlace) return;
     if (this.nearbyPlace.kind === 'safehouse' && this.heat === 0) {
       this.save.hs[this.save.sel] = 0;
+      this.tireBlown = false;
       persistSave(this.save);
     }
     this.openGarage(false, this.nearbyPlace.kind);
   }
 
   public exitGarage(): void {
-    if (this.debugGarageBody !== null) {
+    if (this.debugGarageBody !== null || this.carSheetActive) {
       this.debugGarageBody = null;
+      this.carSheetActive = false;
       this.lastVisualSignature = '';
       this.applyCarVisuals();
     }
@@ -1503,8 +1913,46 @@ export class RedlineEngine {
 
   public setDebugGarageBody(sil: AnyVehicleSilhouette | null): void {
     this.debugGarageBody = sil;
+    this.carSheetActive = false;
     this.lastVisualSignature = '';
     this.applyCarVisuals();
+    this.emitSnapshot(true);
+  }
+
+  public setCarSheetActive(active: boolean): void {
+    this.carSheetActive = active;
+    if (active) {
+      this.debugGarageBody = null;
+      if (!this.debugOpen) this.debugOpen = true;
+    }
+    this.lastVisualSignature = '';
+    this.applyCarVisuals();
+    this.emitSnapshot(true);
+  }
+
+  public cycleCarSheet(delta = 1): void {
+    const total = CAR_SHEET_ENTRIES.length;
+    if (!this.carSheetActive) {
+      this.carSheetActive = true;
+      this.debugGarageBody = null;
+      this.carSheetIndex = ((this.save.sel + delta) % total + total) % total;
+      if (!this.debugOpen) this.debugOpen = true;
+    } else {
+      this.carSheetIndex = ((this.carSheetIndex + delta) % total + total) % total;
+    }
+    this.lastVisualSignature = '';
+    this.applyCarVisuals();
+    this.emitSnapshot(true);
+  }
+
+  public setCarSheetCamPreset(preset: CarSheetCameraPreset): void {
+    this.carSheetCamPreset = preset;
+    this.emitSnapshot(true);
+  }
+
+  public cycleCarSheetCamPreset(): void {
+    const idx = CAR_SHEET_CAM_PRESETS.indexOf(this.carSheetCamPreset);
+    this.carSheetCamPreset = CAR_SHEET_CAM_PRESETS[(idx + 1) % CAR_SHEET_CAM_PRESETS.length];
     this.emitSnapshot(true);
   }
 
@@ -1690,22 +2138,127 @@ export class RedlineEngine {
     this.emitSnapshot(true);
   }
 
+  private getEffectivePixelRatio(): number {
+    const base = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    return Math.max(0.75, Math.min(2.5, base * this.settings.renderScale));
+  }
+
+  private applyShadowPreset(preset: QualityPreset): void {
+    const cfg = getShadowPresetConfig(preset);
+    const maxTex = this.renderer.capabilities.maxTextureSize || 2048;
+    const targetRes = cfg.mapSize > 0 ? Math.min(cfg.mapSize, maxTex) : 0;
+    const enabled = !this.isSoftwareGl && targetRes > 0;
+    this.renderer.shadowMap.enabled = enabled;
+    this.renderer.shadowMap.type = cfg.softPcf ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    this.sunLight.castShadow = enabled;
+    this.activeShadowMapSize = enabled ? targetRes : 0;
+    if (enabled) {
+      this.sunLight.shadow.radius = cfg.radius;
+      this.sunLight.shadow.bias = cfg.bias;
+      this.sunLight.shadow.normalBias = cfg.normalBias;
+      const sc = this.sunLight.shadow.camera;
+      sc.left = -cfg.frustum;
+      sc.right = cfg.frustum;
+      sc.top = cfg.frustum;
+      sc.bottom = -cfg.frustum;
+      sc.near = 10;
+      sc.far = 260;
+      sc.updateProjectionMatrix();
+      if (this.sunLight.shadow.mapSize.x !== targetRes || this.sunLight.shadow.mapSize.y !== targetRes) {
+        this.sunLight.shadow.map?.dispose();
+        this.sunLight.shadow.map = null;
+        this.sunLight.shadow.mapSize.set(targetRes, targetRes);
+      }
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+    this.cityWorld?.setBuildingCastShadows(enabled && cfg.castBuildings);
+  }
+
+  private applyTextureAnisotropy(preset: QualityPreset): void {
+    const aniso = resolveTextureAnisotropy(this.hardwareMaxAniso, preset);
+    const apply = (tex: THREE.Texture | null | undefined) => {
+      if (tex && tex.anisotropy !== aniso) {
+        tex.anisotropy = aniso;
+        tex.needsUpdate = true;
+      }
+    };
+    apply(this.groundMats.standardMat.map);
+    apply(this.groundMats.standardMat.normalMap);
+    apply(this.groundMats.standardMat.roughnessMap);
+    apply(this.groundMats.lowMat.map);
+    this.cityWorld.setTextureAnisotropy(aniso);
+  }
+
+  private syncRenderScale(): void {
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    const pr = this.getEffectivePixelRatio();
+    this.renderer.setPixelRatio(pr);
+    this.renderer.setSize(w, h);
+    this.postFx.setSize(w, h, pr);
+  }
+
+  public setRenderScale(scale: number): void {
+    const next = clampRenderScale(scale, this.settings.renderScale);
+    if (Math.abs(next - this.settings.renderScale) < 0.001) return;
+    this.settings = { ...this.settings, renderScale: next };
+    persistSettings(this.settings);
+    this.syncRenderScale();
+    this.emitSnapshot(true);
+  }
+
+  public setExposure(exposure: number): void {
+    const next = clampExposure(exposure, this.settings.exposure);
+    if (Math.abs(next - this.settings.exposure) < 0.001) return;
+    this.settings = { ...this.settings, exposure: next };
+    persistSettings(this.settings);
+    this.emitSnapshot(true);
+  }
+
+  public setAaMode(aaMode: AntiAliasMode): void {
+    if (this.settings.aaMode === aaMode) return;
+    this.settings = { ...this.settings, aaMode };
+    persistSettings(this.settings);
+    this.postFx.applySettings(this.settings, this.settings.qualityPreset);
+    this.emitSnapshot(true);
+  }
+
+  public setPostFxOption(partial: Partial<PostFxSettings>): void {
+    this.settings = {
+      ...this.settings,
+      postFx: {
+        ...this.settings.postFx,
+        ...partial,
+      },
+    };
+    persistSettings(this.settings);
+    this.postFx.applySettings(this.settings, this.settings.qualityPreset);
+    this.emitSnapshot(true);
+  }
+
   public setQualityPreset(preset: QualityPreset): void {
-    const changed = this.save.qualityPreset !== preset;
+    const changed = this.settings.qualityPreset !== preset;
+    this.settings = applyGraphicsPresetToSettings(this.settings, preset);
+    persistSettings(this.settings);
     this.save.qualityPreset = preset;
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl && preset !== 'low';
-    this.sunLight.castShadow = !this.isSoftwareGl && preset !== 'low';
-    this.ground.material = preset === 'low' ? this.groundMats.lowMat : this.groundMats.standardMat;
     persistSave(this.save);
+    this.applyShadowPreset(preset);
+    this.applyTextureAnisotropy(preset);
+    this.ground.material = preset === 'low' ? this.groundMats.lowMat : this.groundMats.standardMat;
+    this.syncRenderScale();
+    this.postFx.applySettings(this.settings, preset);
+    this.refreshEnvProbe(this.dayNight, true);
     if (changed) {
       this.lastVisualSignature = '';
       this.applyCarVisuals();
       for (const tc of this.traffic) {
         const spec = CIVILIAN_SPECS[tc.civIdx];
         if (!spec) continue;
-        const oldColor = (tc.m.userData as CarMeshUserData)?.bodyMat?.color?.getHex() ?? spec.colors[0];
+        const ud = tc.m.userData as CarMeshUserData | undefined;
+        const oldColor = ud?.baseColorHex ?? ud?.bodyMat?.color?.getHex() ?? spec.colors[0];
         disposeCarGroup(this.scene, tc.m, this.mats);
         tc.m = createCarGroup(this.scene, this.mats, oldColor, 'traffic', {
+          carId: spec.id,
           silhouette: spec.silhouette,
           bodyScale: spec.bodyScale,
           hasRoofBeacon: spec.hasRoofBeacon,
@@ -1853,6 +2406,22 @@ export class RedlineEngine {
     this.emitSnapshot(true);
   }
 
+  public importSaveState(imported: SaveState): void {
+    this.save = normalizeSaveState(imported);
+    persistSave(this.save);
+    this.audio.setMixVolumes({
+      master: this.save.audioMaster,
+      engine: this.save.audioEngineVol,
+      music: this.save.audioMusicVol,
+      police: this.save.audioPoliceVol,
+    });
+    this.syncLockdownGates(this.screen === 'garage');
+    this.lastVisualSignature = '';
+    this.applyCarVisuals();
+    this.updateDayNightAtmosphere(0, this.screen === 'garage');
+    this.emitSnapshot(true);
+  }
+
   public closeDebugPanel(): void {
     this.debugOpen = false;
     this.emitSnapshot(true);
@@ -1907,6 +2476,7 @@ export class RedlineEngine {
     const target = Math.max(0, Math.min(6, Math.round(heatLevel)));
     if (target === 0) {
       this.heat = 0;
+      this.tireBlown = false;
       this.cdActive = false;
       this.clearCops();
       this.beliefMap.clear();
@@ -1952,8 +2522,41 @@ export class RedlineEngine {
     this.emitSnapshot(true);
   }
 
+  private refreshGpsRoute(force = false): void {
+    if (!this.gpsTarget) {
+      this.gpsRoutePoints = null;
+      this.gpsRouteDistM = null;
+      this.gpsRouteKey = '';
+      this.gpsRouteLastX = NaN;
+      this.gpsRouteLastZ = NaN;
+      return;
+    }
+    const key = `${this.gpsTarget.id}:${this.gpsTarget.x}:${this.gpsTarget.z}`;
+    const moved =
+      Number.isFinite(this.gpsRouteLastX) && Number.isFinite(this.gpsRouteLastZ)
+        ? Math.hypot(this.px - this.gpsRouteLastX, this.pz - this.gpsRouteLastZ)
+        : 1e9;
+    if (!force && key === this.gpsRouteKey && moved < 32) {
+      return;
+    }
+    const solved = computeRoadGpsRoute(
+      this.px,
+      this.pz,
+      this.pLevel,
+      this.gpsTarget.x,
+      this.gpsTarget.z,
+      0,
+    );
+    this.gpsRoutePoints = solved.points;
+    this.gpsRouteDistM = solved.distanceM;
+    this.gpsRouteKey = key;
+    this.gpsRouteLastX = this.px;
+    this.gpsRouteLastZ = this.pz;
+  }
+
   public setGpsTarget(target: Omit<GpsTarget, 'dist'> | null, closeMap = false): void {
     this.gpsTarget = target;
+    this.refreshGpsRoute(true);
     if (target) {
       this.notifyFeed(`GPS set: ${target.name}`, '#7fe6ff', 1.8);
       if (closeMap) {
@@ -1986,6 +2589,250 @@ export class RedlineEngine {
       }
       this.emitSnapshot(true);
     }
+  }
+
+  public setCameraView(view: CameraViewMode): void {
+    this.settings.cameraView = view;
+    this.camInit = true;
+    persistSettings(this.settings);
+    this.notifyFeed(`Camera: ${CAMERA_VIEW_LABELS[view]}`, '#7fe6ff', 1.4);
+    this.emitSnapshot(true);
+  }
+
+  public cycleCameraView(): void {
+    this.setCameraView(cycleCameraView(this.settings.cameraView));
+  }
+
+  public setTransmission(mode: TransmissionMode): void {
+    if (this.settings.transmission === mode) return;
+    this.settings.transmission = mode;
+    if (mode === 'manual') {
+      this.manualGear = Math.max(1, Math.min(6, this.currentGear));
+    } else {
+      this.revLimiterActive = false;
+      this.shiftHint = null;
+    }
+    persistSettings(this.settings);
+    const upL = formatKeyLabel(this.settings.keyBindings.shiftUp);
+    const dnL = formatKeyLabel(this.settings.keyBindings.shiftDown);
+    this.notifyFeed(
+      `Transmission: ${mode === 'manual' ? `Manual (${upL}/${dnL})` : 'Automatic'}`,
+      '#7fe6ff',
+      1.6,
+    );
+    this.emitSnapshot(true);
+  }
+
+  public shiftManualGear(delta: 1 | -1): void {
+    if (this.screen !== 'playing' || this.settings.transmission !== 'manual') return;
+    if (this.race?.ty === 'drag') return;
+    const fx = Math.sin(this.h);
+    const fz = Math.cos(this.h);
+    const vf = this.vx * fx + this.vz * fz;
+    const res = evaluateGearShift(vf, this.manualGear, delta);
+    if (res.nextGear !== this.manualGear) {
+      this.manualGear = res.nextGear;
+      this.audio.playShift(res.perfectShift);
+      if (res.perfectShift) {
+        this.shiftBoost = 0.7;
+        this.say('Perfect shift!', '#7fe6ff', 1.0);
+      }
+      this.emitSnapshot(true);
+    }
+  }
+
+  public setKeyBinding(
+    action: KeyActionId,
+    rawKey: string,
+    swapOnConflict = false,
+  ): { applied: boolean; conflictAction: KeyActionId | null } {
+    const normalized = normalizeKeyInput(rawKey);
+    if (!normalized) return { applied: false, conflictAction: null };
+    const res = applyKeyRebind(this.settings.keyBindings, action, normalized, swapOnConflict);
+    if (res.applied) {
+      this.settings = { ...this.settings, keyBindings: res.bindings };
+      persistSettings(this.settings);
+      this.emitSnapshot(true);
+    }
+    return { applied: res.applied, conflictAction: res.conflictAction };
+  }
+
+  public resetKeyBindings(): void {
+    this.settings = { ...this.settings, keyBindings: { ...DEFAULT_KEY_BINDINGS } };
+    persistSettings(this.settings);
+    this.notifyFeed('Controls reset to defaults', '#7fe6ff', 1.6);
+    this.emitSnapshot(true);
+  }
+
+  public enterPhotoMode(): void {
+    if (this.screen !== 'playing') return;
+    this.photoPrevTimeScale = this.timeScale;
+    this.photoPrevClockHour = this.save.clockHour;
+    this.photoPrevTimeLocked = this.save.timeLocked;
+    this.photoPrevFov = this.fov;
+    this.photoPrevHudVisible = this.hudVisible;
+
+    this.timeScale = 0;
+    this.photoClockHour = this.save.clockHour;
+    this.photoFov = Math.max(25, Math.min(105, Math.round(this.fov)));
+    this.photoOrbitYaw = this.h + Math.PI * 0.78;
+    this.photoOrbitPitch = 0.22;
+    this.photoOrbitDist = 7.6;
+    this.photoPanX = 0;
+    this.photoPanY = 0.85;
+    this.photoPanZ = 0;
+    this.photoLastSaved = null;
+
+    this.clearHeldInputs();
+    this.hudVisible = false;
+    this.screen = 'photomode';
+    this.audio.setPausedState({ appPaused: true });
+    this.syncBodyDataset();
+    this.emitSnapshot(true);
+  }
+
+  public exitPhotoMode(): void {
+    if (this.screen !== 'photomode') return;
+    this.timeScale = this.photoPrevTimeScale;
+    this.save.clockHour = this.photoPrevClockHour;
+    this.save.timeLocked = this.photoPrevTimeLocked;
+    this.fov = this.photoPrevFov;
+    this.hudVisible = this.photoPrevHudVisible;
+
+    this.clearHeldInputs();
+    this.screen = 'playing';
+    this.camInit = true;
+    this.audio.setPausedState({ appPaused: false });
+    this.dayNight = evaluateDayNightState(
+      this.save.clockHour,
+      this.save.sunsetTintStrength,
+      this.save.moonPhaseIdx,
+      this.save.moonBrightness,
+    );
+    this.syncBodyDataset();
+    this.emitSnapshot(true);
+  }
+
+  public setPhotoModeParam(
+    patch: Partial<
+      Pick<
+        PhotoModeSnapshot,
+        'fov' | 'clockHour' | 'filterPreset' | 'vignette' | 'saturation' | 'contrast' | 'warmth'
+      >
+    >,
+  ): void {
+    if (this.screen !== 'photomode') return;
+    if (patch.fov !== undefined) {
+      this.photoFov = Math.max(25, Math.min(105, Number(patch.fov)));
+    }
+    if (patch.clockHour !== undefined) {
+      this.photoClockHour = normalizeClockHour(Number(patch.clockHour));
+    }
+    if (patch.filterPreset !== undefined && PHOTO_FILTER_PRESETS[patch.filterPreset]) {
+      const preset = PHOTO_FILTER_PRESETS[patch.filterPreset];
+      this.photoFilterPreset = preset.id;
+      this.photoSaturation = preset.saturation;
+      this.photoContrast = preset.contrast;
+      this.photoWarmth = preset.warmth;
+      this.photoVignette = preset.vignette;
+    }
+    if (patch.vignette !== undefined) {
+      this.photoVignette = Math.max(0, Math.min(1, Number(patch.vignette)));
+    }
+    if (patch.saturation !== undefined) {
+      this.photoSaturation = Math.max(0, Math.min(2, Number(patch.saturation)));
+    }
+    if (patch.contrast !== undefined) {
+      this.photoContrast = Math.max(0.5, Math.min(2, Number(patch.contrast)));
+    }
+    if (patch.warmth !== undefined) {
+      this.photoWarmth = Math.max(-1, Math.min(1, Number(patch.warmth)));
+    }
+    this.emitSnapshot(true);
+  }
+
+  public orbitPhotoCamera(dxPx: number, dyPx: number): void {
+    if (this.screen !== 'photomode') return;
+    this.photoOrbitYaw -= dxPx * 0.0065;
+    this.photoOrbitPitch = Math.max(-0.18, Math.min(1.22, this.photoOrbitPitch + dyPx * 0.0055));
+  }
+
+  public panPhotoCamera(dxPx: number, dyPx: number): void {
+    if (this.screen !== 'photomode') return;
+    const scale = this.photoOrbitDist * 0.0022;
+    const rightX = Math.cos(this.photoOrbitYaw);
+    const rightZ = -Math.sin(this.photoOrbitYaw);
+    this.photoPanX -= rightX * dxPx * scale;
+    this.photoPanZ -= rightZ * dxPx * scale;
+    this.photoPanY += dyPx * scale;
+    this.clampPhotoPan();
+  }
+
+  public zoomPhotoCamera(deltaY: number): void {
+    if (this.screen !== 'photomode') return;
+    this.photoOrbitDist = Math.max(2.6, Math.min(40, this.photoOrbitDist + deltaY * 0.012));
+  }
+
+  private clampPhotoPan(): void {
+    const dist = Math.hypot(this.photoPanX, this.photoPanY - 0.9, this.photoPanZ);
+    if (dist > 45) {
+      const k = 45 / dist;
+      this.photoPanX *= k;
+      this.photoPanY = 0.9 + (this.photoPanY - 0.9) * k;
+      this.photoPanZ *= k;
+    }
+    this.photoPanY = Math.max(-0.4, Math.min(22, this.photoPanY));
+  }
+
+  public capturePhotoScreenshot(): string {
+    const glCanvas = this.renderer.domElement;
+    // Render synchronously immediately before reading the WebGL drawing buffer (preserving post-FX)
+    this.postFx.render();
+    const w = Math.max(1, glCanvas.width);
+    const h = Math.max(1, glCanvas.height);
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = w;
+    outCanvas.height = h;
+    const ctx = outCanvas.getContext('2d');
+    if (ctx) {
+      ctx.filter = buildPhotoFilterCss({
+        saturation: this.photoSaturation,
+        contrast: this.photoContrast,
+        warmth: this.photoWarmth,
+      });
+      ctx.drawImage(glCanvas, 0, 0, w, h);
+      ctx.filter = 'none';
+      if (this.photoVignette > 0.01) {
+        const grad = ctx.createRadialGradient(
+          w * 0.5,
+          h * 0.5,
+          Math.min(w, h) * 0.25,
+          w * 0.5,
+          h * 0.5,
+          Math.hypot(w, h) * 0.54,
+        );
+        grad.addColorStop(0, 'rgba(0,0,0,0)');
+        grad.addColorStop(1, `rgba(0,0,0,${(this.photoVignette * 0.88).toFixed(3)})`);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+      }
+    }
+    const dataUrl = outCanvas.toDataURL('image/png');
+    const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const filename = `redline-photo-${ts}.png`;
+    try {
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } catch {
+      // ignore synthetic click restrictions
+    }
+    this.photoLastSaved = filename;
+    this.emitSnapshot(true);
+    return dataUrl;
   }
 
   // ==================== BLACKLIST MARKER PICKER ====================
@@ -2047,12 +2894,15 @@ export class RedlineEngine {
 
   public buyUpgrade(slot: 0 | 1 | 2 | 3): void {
     if (this.heat > 0 || this.race) return;
-    const lv = this.save.up[slot];
+    const car = CARS[this.save.sel] ?? CARS[0];
+    const build = cloneCarBuild(getCarBuild(this.save));
+    const lv = build.up[slot];
     if (lv >= 5) return;
     const cost = UPGRADE_COSTS[lv];
     if (this.save.cash < cost) return;
     this.save.cash -= cost;
-    this.save.up[slot] = lv + 1;
+    build.up[slot] = lv + 1;
+    this.save.carBuilds = { ...this.save.carBuilds, [car.id]: build };
     this.applyCarVisuals();
     persistSave(this.save);
     this.emitSnapshot(true);
@@ -2060,14 +2910,20 @@ export class RedlineEngine {
 
   public setTuning(key: keyof TuningConfig, value: number): void {
     const clamped = Math.max(-2, Math.min(2, Math.round(value)));
-    this.save.tuning = { ...this.save.tuning, [key]: clamped };
+    const car = CARS[this.save.sel] ?? CARS[0];
+    const build = cloneCarBuild(getCarBuild(this.save));
+    build.tuning = { ...build.tuning, [key]: clamped };
+    this.save.carBuilds = { ...this.save.carBuilds, [car.id]: build };
     this.applyCarVisuals();
     persistSave(this.save);
     this.emitSnapshot(true);
   }
 
   public setVisualPart(key: keyof CarVisualConfig, value: number): void {
-    this.save.visuals = { ...this.save.visuals, [key]: value };
+    const car = CARS[this.save.sel] ?? CARS[0];
+    const build = cloneCarBuild(getCarBuild(this.save));
+    build.visuals = { ...build.visuals, [key]: value };
+    this.save.carBuilds = { ...this.save.carBuilds, [car.id]: build };
     if (key !== 'gaugeStyle') {
       this.applyHeatReductionFromLookChange();
     }
@@ -2078,7 +2934,52 @@ export class RedlineEngine {
 
   public setPaint(index: number): void {
     if (index < 0 || index >= PAINT_SWATCHES.length) return;
-    this.save.pc = index;
+    const car = CARS[this.save.sel] ?? CARS[0];
+    const build = cloneCarBuild(getCarBuild(this.save));
+    build.pc = index;
+    build.paintColor = PAINT_SWATCHES[index];
+    this.save.carBuilds = { ...this.save.carBuilds, [car.id]: build };
+    this.applyHeatReductionFromLookChange();
+    this.applyCarVisuals();
+    persistSave(this.save);
+    this.emitSnapshot(true);
+  }
+
+  public setPaintColor(hex: number | null, reduceHeat = true): void {
+    const car = CARS[this.save.sel] ?? CARS[0];
+    const build = cloneCarBuild(getCarBuild(this.save));
+    if (hex === null) {
+      build.pc = -1;
+      build.paintColor = null;
+    } else {
+      build.pc = -1;
+      build.paintColor = Math.max(0, Math.min(0xffffff, Math.round(hex)));
+    }
+    this.save.carBuilds = { ...this.save.carBuilds, [car.id]: build };
+    if (reduceHeat) this.applyHeatReductionFromLookChange();
+    this.applyCarVisuals();
+    persistSave(this.save);
+    this.emitSnapshot(true);
+  }
+
+  public setPaintFinish(finish: PaintFinish): void {
+    if (!PAINT_FINISH_ORDER.includes(finish)) return;
+    const car = CARS[this.save.sel] ?? CARS[0];
+    const build = cloneCarBuild(getCarBuild(this.save));
+    build.paintFinish = finish;
+    this.save.carBuilds = { ...this.save.carBuilds, [car.id]: build };
+    this.applyHeatReductionFromLookChange();
+    this.applyCarVisuals();
+    persistSave(this.save);
+    this.emitSnapshot(true);
+  }
+
+  public setRimSize(rimSizeIn: RimSizeInches): void {
+    if (!RIM_SIZE_OPTIONS.includes(rimSizeIn)) return;
+    const car = CARS[this.save.sel] ?? CARS[0];
+    const build = cloneCarBuild(getCarBuild(this.save));
+    build.visuals = { ...build.visuals, rimSizeIn };
+    this.save.carBuilds = { ...this.save.carBuilds, [car.id]: build };
     this.applyHeatReductionFromLookChange();
     this.applyCarVisuals();
     persistSave(this.save);
@@ -2087,7 +2988,22 @@ export class RedlineEngine {
 
   public setWheelStyle(index: number): void {
     if (index < 0 || index >= WHEEL_STYLES.length) return;
-    this.save.wc = index;
+    const car = CARS[this.save.sel] ?? CARS[0];
+    const build = cloneCarBuild(getCarBuild(this.save));
+    build.wc = index;
+    this.save.carBuilds = { ...this.save.carBuilds, [car.id]: build };
+    this.applyHeatReductionFromLookChange();
+    this.applyCarVisuals();
+    persistSave(this.save);
+    this.emitSnapshot(true);
+  }
+
+  public setUnderglow(index: number): void {
+    if (index < 0 || index >= UNDERGLOW_SWATCHES.length) return;
+    const car = CARS[this.save.sel] ?? CARS[0];
+    const build = cloneCarBuild(getCarBuild(this.save));
+    build.ug = index;
+    this.save.carBuilds = { ...this.save.carBuilds, [car.id]: build };
     this.applyHeatReductionFromLookChange();
     this.applyCarVisuals();
     persistSave(this.save);
@@ -2117,14 +3033,55 @@ export class RedlineEngine {
     const spec = CARS[effectiveSave.sel] ?? CARS[0];
     this.audio.setEngineType(spec.engineType);
 
-    const vis = effectiveSave.visuals;
-    const previewBody = this.screen === 'garage' ? this.debugGarageBody : null;
-    const sig = `${effectiveSave.sel}:${stats.paintHex}:${vis.bodyKit}:${vis.spoiler}:${vis.hood}:${vis.roofScoop}:${vis.rimColor}:${vis.tint}:${vis.vinyl}:${vis.decal}:${stats.rideOffsetY.toFixed(3)}:${this.save.qualityPreset}:${previewBody ?? ''}`;
+    const build = getCarBuild(effectiveSave);
+    const vis = build.visuals;
+    const sheetEntry =
+      this.screen === 'garage' && this.carSheetActive
+        ? CAR_SHEET_ENTRIES[this.carSheetIndex] ?? CAR_SHEET_ENTRIES[0]
+        : null;
+    const previewBody = !sheetEntry && this.screen === 'garage' ? this.debugGarageBody : null;
+    const resolvedRimHex = vis.rimColor > 0 ? stats.rimColorHex : stats.wheelStyle.color;
+    const hasVinyl = vis.vinyl > 0 || vis.decal > 0;
+    // Omit solid paintHex from sig so HSV/RGB dragging updates bodyMat color in-place with 0 mesh rebuilds
+    const sigPaintKey = hasVinyl ? stats.paintHex : 'solid';
+    const sig = `${effectiveSave.sel}:${build.wc}:${build.ug}:${sigPaintKey}:${vis.bodyKit}:${vis.spoiler}:${vis.hood}:${vis.roofScoop}:${vis.rimColor}:${stats.rimSizeIn}:${vis.tint}:${vis.vinyl}:${vis.decal}:${stats.rideOffsetY.toFixed(3)}:${this.save.qualityPreset}:${previewBody ?? ''}:cs:${sheetEntry ? this.carSheetIndex : -1}`;
 
     if (this.lastVisualSignature !== sig) {
       disposeCarGroup(this.scene, this.playerMesh, this.mats);
       this.lastVisualSignature = sig;
-      if (previewBody) {
+      if (sheetEntry) {
+        if (sheetEntry.kind === 'cop') {
+          this.playerMesh = createCarGroup(this.scene, this.mats, sheetEntry.colorHex, 'cop', {
+            copVariant: sheetEntry.copVariant,
+            silhouette: sheetEntry.silhouette,
+            bodyScale: sheetEntry.bodyScale,
+            spoiler: sheetEntry.spoiler,
+            quality: this.save.qualityPreset,
+            forceHero: true,
+          });
+        } else if (sheetEntry.kind === 'traffic') {
+          this.playerMesh = createCarGroup(this.scene, this.mats, sheetEntry.colorHex, 'traffic', {
+            carId: sheetEntry.carId,
+            silhouette: sheetEntry.silhouette,
+            bodyScale: sheetEntry.bodyScale,
+            hasRoofBeacon: sheetEntry.hasRoofBeacon,
+            hasCargoBox: sheetEntry.hasCargoBox,
+            isBus: sheetEntry.isBus,
+            quality: this.save.qualityPreset,
+            forceHero: true,
+          });
+        } else {
+          this.playerMesh = createCarGroup(this.scene, this.mats, sheetEntry.colorHex, 'player', {
+            carId: sheetEntry.carId,
+            brandId: sheetEntry.manufacturer,
+            bodyScale: sheetEntry.bodyScale,
+            spoiler: sheetEntry.spoiler,
+            silhouette: sheetEntry.silhouette,
+            quality: this.save.qualityPreset,
+            forceHero: true,
+          });
+        }
+      } else if (previewBody) {
         const civMatch =
           CIVILIAN_SPECS.find((c) => c.silhouette === previewBody) ??
           (previewBody === 'hatch'
@@ -2136,6 +3093,7 @@ export class RedlineEngine {
         if (previewBody === 'suv' || previewBody === 'pickup' || previewBody === 'van' || previewBody === 'truck' || previewBody === 'bus') {
           const cSpec = civMatch ?? CIVILIAN_SPECS[0];
           this.playerMesh = createCarGroup(this.scene, this.mats, cSpec.colors[0], 'traffic', {
+            carId: cSpec.id,
             silhouette: previewBody,
             bodyScale: cSpec.bodyScale,
             hasRoofBeacon: cSpec.hasRoofBeacon,
@@ -2153,8 +3111,12 @@ export class RedlineEngine {
             spoiler: heroSpec.spoiler ?? true,
             silhouette: previewBody,
             visuals: vis,
+            paintFinish: stats.paintFinish,
+            rimSizeIn: stats.rimSizeIn,
             rideOffsetY: stats.rideOffsetY,
             quality: this.save.qualityPreset,
+            rimColorHex: resolvedRimHex,
+            underglowHex: stats.underglowHex,
           });
         }
       } else {
@@ -2165,23 +3127,27 @@ export class RedlineEngine {
           spoiler: spec.spoiler ?? true,
           silhouette: spec.silhouette,
           visuals: vis,
+          paintFinish: stats.paintFinish,
+          rimSizeIn: stats.rimSizeIn,
           rideOffsetY: stats.rideOffsetY,
           quality: this.save.qualityPreset,
+          rimColorHex: resolvedRimHex,
+          underglowHex: stats.underglowHex,
         });
       }
     }
 
     const ud = this.playerMesh.userData as CarMeshUserData;
-    if (!previewBody && vis.vinyl === 0 && vis.decal === 0) {
-      ud.bodyMat.color.setHex(stats.paintHex);
+    if (!sheetEntry && !previewBody) {
+      if (!hasVinyl) {
+        ud.bodyMat.color.setHex(stats.paintHex);
+      }
+      ud.baseColorHex = stats.paintHex;
+      applyPaintFinishToMaterial(ud.bodyMat, stats.paintFinish, false);
     }
+    const wScale = !sheetEntry && !previewBody ? stats.wheelStyle.scale : 1;
     for (let i = 0; i < ud.wheels.length; i++) {
-      ud.wheels[i].scale.set(1, stats.wheelStyle.scale, stats.wheelStyle.scale);
-    }
-    if (ud.rimMat) {
-      ud.rimMat.color.setHex(
-        vis.rimColor > 0 ? stats.rimColorHex : stats.wheelStyle.color,
-      );
+      ud.wheels[i].scale.set(1, wScale, wScale);
     }
   }
 
@@ -2189,6 +3155,18 @@ export class RedlineEngine {
 
   public startNamedRoute(routeId: string): void {
     const route = NAMED_ROUTES.find((r) => r.id === routeId) ?? NAMED_ROUTES[0];
+    const unlockedBoroughs = getEffectiveUnlockedBoroughs(
+      this.save,
+      this.finaleActive,
+      this.save.openWorld,
+    );
+    const crossesLocked =
+      !this.save.openWorld &&
+      route.waypoints.some((w) => boroughAt(w[0], w[1]) >= unlockedBoroughs);
+    if (crossesLocked) {
+      this.say('Route enters a locked borough', '#ff7a1a');
+      return;
+    }
     if (this.screen !== 'playing') {
       const first = route.waypoints[0];
       this.startFreeRoam({ x: first[0], z: first[1] });
@@ -2306,6 +3284,7 @@ export class RedlineEngine {
         x: FINAL_TOWER_POS.x,
         z: FINAL_TOWER_POS.z,
       };
+      this.refreshGpsRoute(true);
       this.spawnCop();
       this.spawnCop();
       this.spawnRhino();
@@ -2397,8 +3376,15 @@ export class RedlineEngine {
       let gz = sz;
       let ax: 0 | 1 = Math.random() < 0.5 ? 0 : 1;
       if (ty === 'drag') {
-        const sg = sz >= 2 ? -8 : 8;
-        W.push([sx * BLOCK_SIZE, (sz + sg) * BLOCK_SIZE, 0]);
+        const minGz = unlockedBoroughs >= 4 ? -HALF_BLOCKS + 2 : -4;
+        const maxGz = unlockedBoroughs >= 3 ? HALF_BLOCKS - 2 : 8;
+        const southDist = Math.abs(maxGz - sz);
+        const northDist = Math.abs(sz - minGz);
+        const targetGz =
+          southDist >= northDist
+            ? Math.min(maxGz, sz + 8)
+            : Math.max(minGz, sz - 8);
+        W.push([sx * BLOCK_SIZE, targetGz * BLOCK_SIZE, 0]);
       } else if (ty === 'circuit' || ty === 'knockout') {
         let a1 = (Math.random() < 0.5 ? 1 : -1) * (2 + ((Math.random() * 2) | 0));
         let b1 = (Math.random() < 0.5 ? 1 : -1) * (2 + ((Math.random() * 2) | 0));
@@ -2454,15 +3440,31 @@ export class RedlineEngine {
     this.vx = 0;
     this.vz = 0;
     this.dragGear = 1;
+    this.manualGear = 1;
+    this.revLimiterActive = false;
+    this.shiftHint = null;
     this.shiftBoost = 0;
+    this.dragLane = 1;
+    this.dragBaseX = this.px;
+    this.dragBaseZ = this.pz;
+    this.dragStripHeading = this.h;
+    this.dragSteerPrev = 0;
+    this.dragRedlineTime = 0;
+    this.dragEngineBlown = false;
 
     const rx = -Math.cos(this.h);
     const rz = Math.sin(this.h);
+    if (ty === 'drag') {
+      this.px = this.dragBaseX + rx * DRAG_LANE_OFFSETS[1];
+      this.pz = this.dragBaseZ + rz * DRAG_LANE_OFFSETS[1];
+      this.py = groundHeight(this.px, this.pz) + (this.pLevel === 1 ? 9.2 : 0);
+    }
+    const RIVAL_NAMES = ['Vex', 'Kira', 'Dante'];
     const rivalDefs: Array<[number, number]> =
-      ty === 'drag'
-        ? [[-3.5, 0xc04bd1]]
-        : ty === 'speedtrap' || ty === 'tollbooth'
-          ? []
+      ty === 'drift'
+        ? []
+        : ty === 'drag'
+          ? [[DRAG_LANE_OFFSETS[0], 0xc04bd1]]
           : [
               [-7, cp ? parseInt(BLACKLIST[cp.ri].color.slice(1), 16) : 0xe8c441],
               [-3.5, 0x2fb7a0],
@@ -2471,8 +3473,8 @@ export class RedlineEngine {
 
     const R: RivalUnit[] = rivalDefs.map(([offset, colorHex], j) => {
       const rivalCarSpec = cp && j === 0 ? CARS[BLACKLIST[cp.ri].carIndex] : undefined;
-      const rX = this.px + rx * offset;
-      const rZ = this.pz + rz * offset;
+      const rX = this.dragBaseX + rx * offset;
+      const rZ = this.dragBaseZ + rz * offset;
       return {
         x: rX,
         y: groundHeight(rX, rZ) + (this.pLevel === 1 ? 9.2 : 0),
@@ -2489,6 +3491,9 @@ export class RedlineEngine {
         hp: 100,
         bc: 0,
         level: this.pLevel,
+        name: cp && j === 0 ? BLACKLIST[cp.ri].name : (RIVAL_NAMES[j] ?? `Rival ${j + 1}`),
+        sp: [],
+        finTime: 0,
         m: createCarGroup(this.scene, this.mats, colorHex, 'traffic', {
           carId: rivalCarSpec?.id,
           brandId: rivalCarSpec?.manufacturer,
@@ -2526,6 +3531,15 @@ export class RedlineEngine {
       ),
     ];
 
+    const driftSections = W.map((_, idx) => ty === 'drift' && (idx % 2 === 0 || idx === W.length - 1));
+    const driftTargets = computeDriftMedalTargets(approxKm, activeDiff, cp?.ri);
+    if (ty === 'drift') {
+      this.driftScore = 0;
+      this.driftChain = driftSections[0] ? 2 : 1;
+      this.drT = 0;
+      this.driftClearTimer = 0;
+    }
+
     this.race = {
       W,
       L,
@@ -2539,6 +3553,9 @@ export class RedlineEngine {
       laps: activeLaps,
       diff: activeDiff,
       sp: [],
+      driftSections,
+      driftBankedScore: 0,
+      driftTargets,
       tl: 36,
       i: 0,
       s: 'cd',
@@ -2573,10 +3590,10 @@ export class RedlineEngine {
     const rival = BLACKLIST[ri];
     const won =
       r.ty === 'speedtrap'
-        ? avgSpeedKmh >= rival.speedtrapTarget
-        : r.ty === 'tollbooth'
-          ? r.place <= 1
-          : r.place === 1;
+        ? r.R.length > 0
+          ? r.place === 1
+          : avgSpeedKmh >= rival.speedtrapTarget
+        : r.place === 1;
 
     if (won) {
       const prevBoroughs = getUnlockedBoroughCount(this.save);
@@ -2618,7 +3635,7 @@ export class RedlineEngine {
   private completeChallengeEvent(r: RaceRuntime): void {
     const ch = r.ch;
     if (!ch) return;
-    const won = r.ty === 'tollbooth' ? r.place <= 1 : r.place === 1;
+    const won = r.place === 1;
     if (won) {
       const firstClear = !this.save.challengesDone[ch.id - 1];
       this.save.challengesDone[ch.id - 1] = 1;
@@ -2644,10 +3661,15 @@ export class RedlineEngine {
 
     if (r.s === 'cd') {
       this.dragGear = 1;
+      this.manualGear = 1;
+      this.revLimiterActive = false;
+      this.shiftHint = null;
       this.shiftBoost = 0;
+      this.dragRedlineTime = 0;
+      this.dragEngineBlown = false;
       this.vx = 0;
       this.vz = 0;
-      const cdGas = !!(this.keys.w || this.keys.arrowup || this.touchGas || this.gpGas);
+      const cdGas = !!(this.isActionHeld('throttle') || this.touchGas || this.gpGas);
       this.gasHeld = cdGas;
       this.launchRpm += ((cdGas ? 0.94 : 0.16) - this.launchRpm) * Math.min(1, dt * (cdGas ? 3.5 : 4.2));
       this.currentRpmRatio = this.launchRpm;
@@ -2762,14 +3784,34 @@ export class RedlineEngine {
       const targetVy = groundHeight(v.x, v.z) + (rRamp.onRamp ? rRamp.heightOffset : v.level === 1 ? 9.2 : 0);
       v.y += (targetVy - v.y) * Math.min(1, dt * 14);
       clampToRoadWalls(v, unlockedBoroughs, v.level);
-      if (Math.hypot(w[0] - v.x, w[1] - v.z) < 16 && ++v.i >= r.W.length) {
-        v.f = true;
-        r.fin++;
+      if (Math.hypot(w[0] - v.x, w[1] - v.z) < 16) {
+        if (r.ty === 'speedtrap') {
+          v.sp.push(Math.round(v.v * 3.6 * 10) / 10);
+        }
+        if (++v.i >= r.W.length) {
+          v.f = true;
+          v.finTime = r.t;
+          r.fin++;
+        }
       }
     }
 
     if (r.s === 'go') {
-      r.pos = 1 + r.R.filter((v) => !v.out && (v.f || remDist(v.i, v.x, v.z) < playerRem)).length;
+      if (r.ty === 'speedtrap') {
+        const playerName = this.save.playerName?.trim() || 'Player';
+        const ranked = rankSpeedtrapEntrants([
+          { id: 'player', name: playerName, trapSpeedsKmh: r.sp, isPlayer: true },
+          ...r.R.map((v, idx) => ({
+            id: `rival-${idx}`,
+            name: v.name,
+            trapSpeedsKmh: v.sp,
+            out: v.out,
+          })),
+        ]);
+        r.pos = ranked.find((e) => e.isPlayer)?.pos ?? 1;
+      } else {
+        r.pos = 1 + r.R.filter((v) => !v.out && (v.f || remDist(v.i, v.x, v.z) < playerRem)).length;
+      }
 
       if (r.ty === 'knockout' && r.i > 0 && r.i % 4 === 0 && r.i > r.ko) {
         r.ko = r.i;
@@ -2792,12 +3834,14 @@ export class RedlineEngine {
         } else {
           r.s = 'done';
           r.place = 4;
+          const standings = this.buildRaceStandings(r, playerRem);
           this.raceResult = {
             title: 'Eliminated',
             subtitle: `Lap Knockout${r.cp ? ` · ${BLACKLIST[r.cp.ri].name}` : r.ch ? ` · ${r.ch.title}` : ''}`,
             timeText: `Time ${r.t.toFixed(1)}s`,
             payoutText: 'Payout $0',
             isEliminated: true,
+            standings,
             ttl: 3.8,
           };
           this.say('Eliminated in Lap Knockout!', '#ff2a3d');
@@ -2811,7 +3855,7 @@ export class RedlineEngine {
       if (r.ty === 'tollbooth') r.tl -= dt;
       const wp = r.W[r.i];
       if (Math.hypot(wp[0] - this.px, wp[1] - this.pz) < 20) {
-        if (r.ty === 'speedtrap') r.sp.push(Math.hypot(this.vx, this.vz) * 3.6);
+        if (r.ty === 'speedtrap') r.sp.push(Math.round(Math.hypot(this.vx, this.vz) * 3.6 * 10) / 10);
         if (r.ty === 'tollbooth') {
           r.tl += 7;
           this.notifyFeed('+7s checkpoint bonus', '#7fe6ff');
@@ -2819,20 +3863,76 @@ export class RedlineEngine {
         if (++r.i >= r.W.length) {
           r.s = 'done';
           let avgKmh = 0;
+          let cumKmh = 0;
+          let standings: RaceStandingEntry[] = [];
+          let placeLabel = '';
+          let timeText = `Time ${r.t.toFixed(1)}s`;
+
           if (r.ty === 'speedtrap') {
-            avgKmh = r.sp.reduce((a, b) => a + b, 0) / Math.max(1, r.sp.length);
-            const targetKmh = r.cp ? BLACKLIST[r.cp.ri].speedtrapTarget : 185;
-            const st = Math.round(targetKmh);
-            r.place = avgKmh >= st ? 1 : avgKmh >= st * 0.88 ? 2 : 3;
+            cumKmh = r.sp.reduce((a, b) => a + b, 0);
+            avgKmh = cumKmh / Math.max(1, r.sp.length);
+            const playerName = this.save.playerName?.trim() || 'Player';
+            const ranked = rankSpeedtrapEntrants([
+              { id: 'player', name: playerName, trapSpeedsKmh: r.sp, isPlayer: true },
+              ...r.R.map((v, idx) => ({
+                id: `rival-${idx}`,
+                name: v.name,
+                trapSpeedsKmh: v.sp,
+                out: v.out,
+              })),
+            ]);
+            r.place = ranked.find((e) => e.isPlayer)?.pos ?? 1;
+            standings = ranked.map((e) => ({
+              pos: e.pos,
+              name: e.name,
+              stat: e.out
+                ? 'Wrecked'
+                : `${Math.round(e.cumulativeKmh)} km/h (${e.trapsPassed}/${r.W.length})`,
+              isPlayer: e.isPlayer,
+              out: e.out,
+            }));
+            placeLabel = ['1st', '2nd', '3rd', '4th'][r.place - 1] ?? '4th';
+            timeText = `Time ${r.t.toFixed(1)}s · Total ${Math.round(cumKmh)} km/h`;
+          } else if (r.ty === 'drift') {
+            if (this.driftScore > 0) {
+              r.driftBankedScore += this.driftScore;
+              this.driftScore = 0;
+            }
+            this.drT = 0;
+            this.driftChain = 1;
+            const totalDrift = r.driftBankedScore;
+            const evalDrift = evaluateDriftResult(totalDrift, r.driftTargets);
+            r.place = evalDrift.place;
+            placeLabel = evalDrift.medal === 'None' ? 'No Medal' : `${evalDrift.medal} Medal`;
+            timeText = `Score ${totalDrift.toLocaleString()} pts · Time ${r.t.toFixed(1)}s`;
+            const playerName = this.save.playerName?.trim() || 'Player';
+            const rows = [
+              { name: 'Gold Medal Target', score: r.driftTargets.gold, isPlayer: false },
+              { name: 'Silver Medal Target', score: r.driftTargets.silver, isPlayer: false },
+              { name: 'Bronze Medal Target', score: r.driftTargets.bronze, isPlayer: false },
+              { name: playerName, score: totalDrift, isPlayer: true },
+            ];
+            rows.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.isPlayer ? -1 : 1));
+            standings = rows.map((row, idx) => ({
+              pos: idx + 1,
+              name: row.name,
+              stat: `${row.score.toLocaleString()} pts`,
+              isPlayer: row.isPlayer,
+            }));
           } else {
             r.place = r.fin + 1;
+            placeLabel = ['1st', '2nd', '3rd', '4th'][r.place - 1] ?? '4th';
+            standings = this.buildRaceStandings(r, 0, r.t);
           }
+
           const payoutTable =
             r.ty === 'tollbooth'
-              ? [0, 800, 450, 200]
+              ? [0, 800, 450, 200, 80]
               : r.ty === 'drag'
                 ? [0, 900, 400, 150]
-                : [0, 750, 350, 150, 60];
+                : r.ty === 'drift'
+                  ? [0, 850, 450, 200, 75]
+                  : [0, 750, 350, 150, 60];
           const payout = payoutTable[r.place] ?? 60;
           this.save.cash += payout;
           if (r.place === 1) {
@@ -2840,19 +3940,14 @@ export class RedlineEngine {
           }
           persistSave(this.save);
 
-          const placeLabel =
-            r.ty === 'tollbooth'
-              ? 'Complete'
-              : (['1st', '2nd', '3rd', '4th'][r.place - 1] ?? '4th');
           this.raceResult = {
             title: placeLabel,
             subtitle: `${r.routeName ?? EVENT_LABELS[r.ty]}${r.cp ? ` · ${BLACKLIST[r.cp.ri].name}` : r.ch ? ` · ${r.ch.title}` : ''}`,
-            timeText:
-              r.ty === 'speedtrap'
-                ? `Time ${r.t.toFixed(1)}s · Avg ${Math.round(avgKmh)} km/h`
-                : `Time ${r.t.toFixed(1)}s`,
+            timeText,
             payoutText: `Payout +$${payout.toLocaleString()}`,
-            ttl: 4.4,
+            isEliminated: r.ty === 'drift' && r.place === 4,
+            standings,
+            ttl: 4.6,
           };
           this.say(`${placeLabel} +$${payout.toLocaleString()}`, '#ffd08a');
           r.d = 4.6;
@@ -2860,14 +3955,87 @@ export class RedlineEngine {
           if (r.ch) this.completeChallengeEvent(r);
         } else if (r.ty === 'speedtrap') {
           this.say(`${Math.round(r.sp[r.sp.length - 1])} km/h`, '#7fe6ff');
+        } else if (r.ty === 'drift' && r.driftSections[r.i]) {
+          this.notifyFeed('Marked Drift Section · 2x Multiplier!', '#7fe6ff', 1.6);
         }
-      } else if (r.t > 420 || (r.ty === 'tollbooth' && r.tl <= 0)) {
-        this.say(r.ty === 'tollbooth' ? 'Out of time' : 'Race abandoned', '#ff7a1a');
+      } else if (r.ty === 'tollbooth' && r.tl <= 0) {
+        r.s = 'done';
+        r.place = 4;
+        const standings = this.buildRaceStandings(r, playerRem);
+        this.raceResult = {
+          title: 'Time Up',
+          subtitle: `${r.routeName ?? EVENT_LABELS[r.ty]}${r.cp ? ` · ${BLACKLIST[r.cp.ri].name}` : r.ch ? ` · ${r.ch.title}` : ''}`,
+          timeText: `Time ${r.t.toFixed(1)}s`,
+          payoutText: 'Payout $0',
+          isEliminated: true,
+          standings,
+          ttl: 3.8,
+        };
+        this.say('Out of time', '#ff7a1a');
+        r.d = 3.8;
+        if (r.cp) this.completeCampaignEvent(r, 0);
+        if (r.ch) this.completeChallengeEvent(r);
+      } else if (r.t > 420) {
+        this.say('Race abandoned', '#ff7a1a');
         this.endRace();
       }
     } else if ((r.d -= dt) <= 0) {
       this.endRace();
     }
+  }
+
+  private buildRaceStandings(
+    r: RaceRuntime,
+    playerRem: number,
+    playerFinishedTime?: number,
+  ): RaceStandingEntry[] {
+    const playerName = this.save.playerName?.trim() || 'Player';
+    const remDist = (idx: number, x: number, z: number) =>
+      idx < r.W.length ? Math.hypot(r.W[idx][0] - x, r.W[idx][1] - z) + r.L[idx] : 0;
+    const isPlayerOut =
+      r.place >= 4 && (r.ty === 'knockout' || (r.ty === 'tollbooth' && r.tl <= 0)) ||
+      (r.ty === 'drag' && this.dragEngineBlown);
+    const entries = [
+      {
+        name: playerName,
+        isPlayer: true,
+        out: isPlayerOut,
+        finished: playerFinishedTime !== undefined && !isPlayerOut,
+        finTime: playerFinishedTime ?? r.t,
+        rem: playerRem,
+      },
+      ...r.R.map((v) => ({
+        name: v.name,
+        isPlayer: false,
+        out: v.out,
+        finished: v.f && !v.out,
+        finTime: v.finTime || r.t,
+        rem: remDist(v.i, v.x, v.z),
+      })),
+    ];
+    entries.sort((a, b) => {
+      if (a.out !== b.out) return a.out ? 1 : -1;
+      if (a.finished !== b.finished) return a.finished ? -1 : 1;
+      if (a.finished && b.finished) return a.finTime - b.finTime;
+      return a.rem - b.rem;
+    });
+    return entries.map((e, idx) => ({
+      pos: idx + 1,
+      name: e.name,
+      stat: e.out
+        ? r.ty === 'drag' && e.isPlayer && this.dragEngineBlown
+          ? 'Blown Engine'
+          : r.ty === 'knockout'
+            ? 'Eliminated'
+            : r.ty === 'tollbooth' && e.isPlayer
+              ? 'Time Up'
+              : 'Wrecked'
+        : e.finished
+          ? `${e.finTime.toFixed(1)}s`
+          : `+${Math.round(e.rem)}m`,
+      isPlayer: e.isPlayer,
+      out: e.out,
+    }));
   }
 
   private formatRaceStatus(): string {
@@ -2882,16 +4050,22 @@ export class RedlineEngine {
           : '';
     if (r.s === 'cd') return `${prefix}${EVENT_LABELS[r.ty]} — Get Ready`;
     if (r.s === 'done') {
-      return r.ty === 'tollbooth' ? `${prefix}Complete` : `${prefix}Finished P${r.place}`;
+      if (r.ty === 'drift') return `${prefix}Drift Finished · ${r.driftBankedScore.toLocaleString()} pts`;
+      return `${prefix}Finished P${r.place}`;
     }
     let detail = `P${r.pos}/${r.R.length + 1}`;
     if (r.ty === 'circuit' || r.ty === 'knockout') {
       const totalLaps = r.ty === 'knockout' ? 3 : r.laps;
       detail = `Lap ${1 + ((Math.min(r.i, r.W.length - 1) / 4) | 0)}/${totalLaps} · P${r.pos}/${r.R.length + 1}`;
     } else if (r.ty === 'tollbooth') {
-      detail = `Time ${Math.max(0, r.tl).toFixed(0)}s`;
+      detail = `Gate ${Math.min(r.i + 1, r.W.length)}/${r.W.length} · P${r.pos}/${r.R.length + 1} · ${Math.max(0, r.tl).toFixed(0)}s`;
     } else if (r.ty === 'speedtrap') {
-      detail = `Trap ${Math.min(r.i + 1, r.W.length)}/${r.W.length}`;
+      const cumKmh = Math.round(r.sp.reduce((a, b) => a + b, 0));
+      detail = `Trap ${Math.min(r.i + 1, r.W.length)}/${r.W.length} · ${cumKmh} km/h · P${r.pos}/${r.R.length + 1}`;
+    } else if (r.ty === 'drift') {
+      const total = r.driftBankedScore + this.driftScore;
+      const inSec = r.driftSections[r.i] ? ' · 2x ZONE' : '';
+      detail = `Drift ${total.toLocaleString()} / ${r.driftTargets.gold.toLocaleString()} · ${this.driftChain}x${inSec}`;
     } else if (r.ty === 'drag') {
       detail = `P${r.pos}/${r.R.length + 1} · Gear ${this.dragGear}`;
     }
@@ -3137,6 +4311,7 @@ export class RedlineEngine {
       persistSave(this.save);
       this.say(`Escaped +$${bonus.toLocaleString()} (Bounty ${this.bounty.toLocaleString()})`, '#7fe6ff');
       this.heat = 0;
+      this.tireBlown = false;
       this.bounty = 0;
       this.cdActive = false;
       this.clearCops();
@@ -3165,6 +4340,39 @@ export class RedlineEngine {
     this.emitSnapshot(true);
   }
 
+  private triggerDragEngineBlown(): void {
+    const r = this.race;
+    if (!r || r.ty !== 'drag' || r.s !== 'go') return;
+    this.dragEngineBlown = true;
+    this.clearHeldInputs();
+    this.vx = 0;
+    this.vz = 0;
+    this.hp = Math.max(5, this.hp - 20);
+    this.shake = 0.85;
+    this.sparks.emit(this.px, this.py + 0.6, this.pz, 22);
+    this.triggerCrashSfx(0.95);
+    const remDist = (idx: number, x: number, z: number) =>
+      idx < r.W.length ? Math.hypot(r.W[idx][0] - x, r.W[idx][1] - z) + r.L[idx] : 0;
+    const playerRem = remDist(r.i, this.px, this.pz);
+    r.s = 'done';
+    r.place = r.R.length + 1;
+    r.d = 4.4;
+    const standings = this.buildRaceStandings(r, playerRem);
+    this.raceResult = {
+      title: 'Engine Blown',
+      subtitle: `${r.routeName ?? EVENT_LABELS[r.ty]}${r.cp ? ` · ${BLACKLIST[r.cp.ri].name}` : r.ch ? ` · ${r.ch.title}` : ''}`,
+      timeText: `DNF · Redline Overrev (${r.t.toFixed(1)}s)`,
+      payoutText: 'Payout $0',
+      isEliminated: true,
+      standings,
+      ttl: 4.4,
+    };
+    this.say('ENGINE BLOWN! Redline overrev — DNF', '#ff2a3d', 2.8);
+    if (r.cp) this.completeCampaignEvent(r, 0);
+    if (r.ch) this.completeChallengeEvent(r);
+    this.emitSnapshot(true);
+  }
+
   private handleBusted(): void {
     const res = resolveBustedOutcome(this.save, this.costToState);
     this.save = res.updatedSave;
@@ -3179,6 +4387,7 @@ export class RedlineEngine {
     };
     this.clearHeldInputs();
     this.heat = 0;
+    this.tireBlown = false;
     this.bounty = 0;
     this.cdActive = false;
     this.finaleActive = false;
@@ -3267,21 +4476,36 @@ export class RedlineEngine {
     const ax = axis === 1;
 
     if (includeSpikes && Math.random() < 0.45) {
+      const gapOnPositiveSide = Math.random() < 0.5;
+      const layout = computeSpikeStripLayout(gapOnPositiveSide);
+      const halfConeZ = layout.stripWidth * 0.5 - 0.25;
       const g = new THREE.Group();
       const b = new THREE.Mesh(SHARED_BOX_GEO, this.spikeMat);
-      b.scale.set(1.2, 0.1, 22);
+      b.scale.set(1.2, 0.1, layout.stripWidth);
       b.position.y = 0.06;
       const coneMat = new THREE.MeshBasicMaterial({ color: 0xff6b1a });
-      for (const cz of [-10.8, 10.8]) {
+      for (const cz of [-halfConeZ, halfConeZ]) {
         const cone = new THREE.Mesh(this.coneGeo, coneMat);
         cone.position.set(0, 0.42, cz);
         g.add(cone);
       }
       g.add(b);
       this.scene.add(g);
-      this.obstacles.push({ x: x0, z: z0, r: ax ? 0 : Math.PI / 2, m: g, k: 's', hit: 0, dx: 0, dz: 0 });
-      this.lastRoadblockPos = `(${Math.round(x0)}, ${Math.round(z0)}) spike`;
-      this.notifyFeed('Spike strip deployed ahead!', '#ff7a1a');
+      const stripX = ax ? x0 : x0 + layout.centerOffset;
+      const stripZ = ax ? z0 + layout.centerOffset : z0;
+      this.obstacles.push({
+        x: stripX,
+        z: stripZ,
+        r: ax ? 0 : Math.PI / 2,
+        m: g,
+        k: 's',
+        hit: 0,
+        dx: 0,
+        dz: 0,
+        halfSpan: layout.halfHitSpan,
+      });
+      this.lastRoadblockPos = `(${Math.round(stripX)}, ${Math.round(stripZ)}) spike`;
+      this.notifyFeed('Spike strip deployed — steer to open side!', '#ff7a1a');
       return;
     }
 
@@ -3338,7 +4562,6 @@ export class RedlineEngine {
   }
 
   private updateObstaclesAndHeli(dt: number): void {
-    this.tireBlown = Math.max(0, this.tireBlown - dt);
     this.copHold = Math.max(0, this.copHold - dt);
 
     if (this.heli && this.heat < 4) {
@@ -3405,6 +4628,10 @@ export class RedlineEngine {
     }
 
     if (this.heat === 0) {
+      if (this.tireBlown) {
+        this.tireBlown = false;
+        this.notifyFeed('Pursuit ended — tires repaired', '#7fe6ff', 1.8);
+      }
       this.obstacles.forEach((o) => disposeCarGroup(this.scene, o.m, this.mats));
       this.obstacles = [];
       this.pendingRoadblock = null;
@@ -3542,9 +4769,9 @@ export class RedlineEngine {
       } else {
         const al = Math.abs(o.r ? this.pz - o.z : this.px - o.x);
         const la = Math.abs(o.r ? this.px - o.x : this.pz - o.z);
-        if (al < 1.5 && la < 12) {
+        if (al < 1.5 && la < (o.halfSpan ?? 7.6)) {
           o.hit = 1e9;
-          this.tireBlown = 5;
+          this.tireBlown = true;
           this.say('Spike strip! Tires shredded', '#ff2a3d');
         }
       }
@@ -3769,11 +4996,11 @@ export class RedlineEngine {
       return;
     }
 
-    const kbLeft = !!(this.keys.a || this.keys.arrowleft || this.touchLeft);
-    const kbRight = !!(this.keys.d || this.keys.arrowright || this.touchRight);
-    const gas = !!(this.keys.w || this.keys.arrowup || this.touchGas || this.gpGas);
-    const br = !!(this.keys.s || this.keys.arrowdown || this.touchBrake || this.gpBrake);
-    const hb = !!(this.keys.shift || this.keys.x || this.touchDrift || this.gpDrift);
+    const kbLeft = !!(this.isActionHeld('steerLeft') || this.touchLeft);
+    const kbRight = !!(this.isActionHeld('steerRight') || this.touchRight);
+    const gas = !!(this.isActionHeld('throttle') || this.touchGas || this.gpGas);
+    const br = !!(this.isActionHeld('brake') || this.touchBrake || this.gpBrake);
+    const hb = !!(this.isActionHeld('handbrake') || this.touchDrift || this.gpDrift);
     this.gasHeld = gas;
 
     const sT = Math.abs(this.gpSteer) > 0.01 ? this.gpSteer : (kbRight ? 1 : 0) - (kbLeft ? 1 : 0);
@@ -3784,7 +5011,7 @@ export class RedlineEngine {
     const rxPre = -fz;
     const rzPre = fx;
     const vf0 = this.vx * fx + this.vz * fz;
-    this.bo = !!((this.keys[' '] || this.touchNitro || this.gpNitro) && this.nit > 0 && vf0 > 10);
+    this.bo = !!((this.isActionHeld('nitro') || this.touchNitro || this.gpNitro) && this.nit > 0 && vf0 > 10);
 
     // Slipstream / Drafting check behind rivals & active traffic ahead
     let inSlipstream = false;
@@ -3822,7 +5049,7 @@ export class RedlineEngine {
     const mxv =
       this.MV *
       (0.65 + (0.35 * this.hp) / 100) *
-      (this.tireBlown > 0 ? 0.5 : 1) *
+      (this.tireBlown ? 0.5 : 1) *
       (this.bo ? 1.35 : 1) *
       (this.drafting ? 1.11 : 1) *
       (this.shiftBoost > 0 ? 1.08 : 1);
@@ -3841,8 +5068,23 @@ export class RedlineEngine {
       Math.min(1, Math.abs(vf0) / 14) *
       (1 - 0.32 * Math.min(1, Math.abs(vf0) / this.MV)) *
       (vf0 < 0 ? -1 : 1);
-    const steerMult = hb && Math.abs(this.steer) > 0.08 ? 1.38 : 1;
-    this.h -= this.steer * rate * dt * steerMult;
+    const isDrag = this.race?.ty === 'drag' && this.race.s === 'go';
+    if (isDrag) {
+      const steerInputDir: -1 | 0 | 1 = sT < -0.35 ? -1 : sT > 0.35 ? 1 : 0;
+      if (steerInputDir !== 0 && steerInputDir !== this.dragSteerPrev) {
+        const nextLane: 0 | 1 = steerInputDir < 0 ? 0 : 1;
+        if (nextLane !== this.dragLane) {
+          this.dragLane = nextLane;
+          this.bodyRoll = steerInputDir * 0.055;
+          this.emitSnapshot(true);
+        }
+      }
+      this.dragSteerPrev = steerInputDir;
+      this.h += angleDiff(this.dragStripHeading, this.h) * Math.min(1, dt * 16);
+    } else {
+      const steerMult = hb && Math.abs(this.steer) > 0.08 ? 1.38 : 1;
+      this.h -= this.steer * rate * dt * steerMult;
+    }
 
     fx = Math.sin(this.h);
     fz = Math.cos(this.h);
@@ -3851,26 +5093,82 @@ export class RedlineEngine {
     let vf = this.vx * fx + this.vz * fz;
     let vl = this.vx * rx + this.vz * rz;
 
-    // 6-Speed Automatic Transmission (or Manual in Drag mode)
+    // 6-Speed Automatic Transmission (or Manual outside Drag / Drag mode)
     const prevGear = this.currentGear;
-    const autoTrans = computeAutoTransmission(vf, mxv, gas, this.bo);
-    const isDrag = this.race?.ty === 'drag' && this.race.s === 'go';
     if (isDrag) {
       const dragSpec = computeDragAccelFactor(vf, this.dragGear, this.shiftBoost);
       this.currentGear = this.dragGear;
       this.currentRpmRatio = dragSpec.rpmRatio;
+      this.revLimiterActive = dragSpec.inRedline;
+      this.shiftHint = null;
+      const rl = stepDragRedlineTimer(
+        dragSpec.inRedline && (gas || this.bo),
+        this.dragRedlineTime,
+        dt,
+        DRAG_BLOWUP_LIMIT_SEC,
+      );
+      this.dragRedlineTime = rl.nextSec;
+      if (rl.blown && !this.dragEngineBlown) {
+        this.triggerDragEngineBlown();
+        return;
+      }
       if (gas || this.bo) {
         vf += 34 * this.AC * (this.bo ? 1.5 : 1.7) * dragSpec.powerFactor * dt;
       } else {
         vf *= 1 - 0.32 * dt;
       }
-    } else {
-      this.currentGear = autoTrans.gear;
-      this.currentRpmRatio = autoTrans.rpmRatio;
+      const sFx = Math.sin(this.dragStripHeading);
+      const sFz = Math.cos(this.dragStripHeading);
+      const sRx = -sFz;
+      const sRz = sFx;
+      const curLat = (this.px - this.dragBaseX) * sRx + (this.pz - this.dragBaseZ) * sRz;
+      const latErr = DRAG_LANE_OFFSETS[this.dragLane] - curLat;
+      const desiredVl = Math.max(-14, Math.min(14, latErr * 9.0));
+      vl += (desiredVl - vl) * Math.min(1, dt * 14);
+    } else if (this.settings.transmission === 'manual') {
+      const manTrans = computeManualTransmission(vf, this.manualGear, gas, this.bo, this.shiftBoost);
+      this.currentGear = manTrans.gear;
+      this.currentRpmRatio = manTrans.rpmRatio;
+      this.revLimiterActive = manTrans.revLimiterActive;
+      this.shiftHint = manTrans.shiftHint;
       if (gas || this.bo) {
         const draftPull = this.drafting ? 1.15 : 1;
         const boostPull = this.bo ? 1.82 : 1;
-        vf += 34 * this.AC * autoTrans.torqueMult * boostPull * draftPull * Math.max(0, 1 - vf / mxv) * dt;
+        if (!manTrans.revLimiterActive) {
+          vf +=
+            34 *
+            this.AC *
+            manTrans.torqueMult *
+            boostPull *
+            draftPull *
+            Math.max(0, 1 - vf / mxv) *
+            dt;
+        }
+      } else {
+        vf *= 1 - 0.36 * dt;
+      }
+      // Rev limiter speed ceiling holds current gear speed smoothly without engine blowup
+      if (vf > manTrans.ceilingMs) {
+        vf -= Math.min(vf - manTrans.ceilingMs, 22 * dt);
+        this.revLimiterActive = true;
+      }
+    } else {
+      const autoTrans = computeAutoTransmission(vf, mxv, gas, this.bo);
+      this.currentGear = autoTrans.gear;
+      this.currentRpmRatio = autoTrans.rpmRatio;
+      this.revLimiterActive = false;
+      this.shiftHint = null;
+      if (gas || this.bo) {
+        const draftPull = this.drafting ? 1.15 : 1;
+        const boostPull = this.bo ? 1.82 : 1;
+        vf +=
+          34 *
+          this.AC *
+          autoTrans.torqueMult *
+          boostPull *
+          draftPull *
+          Math.max(0, 1 - vf / mxv) *
+          dt;
       } else {
         // Engine braking when off throttle
         vf *= 1 - 0.36 * dt;
@@ -3942,23 +5240,34 @@ export class RedlineEngine {
         ? 1.45
         : (7.8 - 3.6 * speedRatio * speedRatio) * (Math.abs(this.steer) < 0.15 ? 1.25 : 1)) *
       (isUtilityChassis ? 0.9 : 1.0);
-    vl *= Math.exp(-lateralGrip * dt);
+    if (!isDrag) {
+      vl *= Math.exp(-lateralGrip * dt);
+    }
     if (hb && vf > 20 && Math.abs(this.steer) > 0.1) {
       // Gentle forward drive transfer so drifting carries corner exit speed
       vf = Math.max(vf, vf - 4 * dt);
     }
 
     this.slipIntensity = Math.min(1, Math.max(0, (Math.abs(vl) - 2.2) / 12));
-    this.dr = Math.abs(vl) > 4.2 && vf > 20;
+    const inDriftEvent = this.race?.ty === 'drift' && this.race.s === 'go';
+    const inDriftSection = inDriftEvent && Boolean(this.race?.driftSections[this.race.i]);
+    const driftStep = computeDriftStep({
+      fwdVel: vf,
+      latVel: vl,
+      dt,
+      chainSec: this.drT,
+      inDriftSection,
+    });
+    this.dr = driftStep.isDrifting;
 
     if (this.bo) this.nit = Math.max(0, this.nit - 0.29 * dt);
     else this.nit = Math.min(this.NM, this.nit + (this.drafting ? 0.08 : 0.032) * dt);
 
-    if (this.dr) {
-      this.drT += dt;
+    if (driftStep.isDrifting) {
+      this.drT = driftStep.nextChainSec;
+      this.driftChain = driftStep.chainMultiplier;
       this.driftClearTimer = 1.1;
-      const pts = Math.round((Math.abs(vl) * 1.4 + vf * 0.25) * dt * 14);
-      this.driftScore += pts;
+      this.driftScore += driftStep.pointsDelta;
       this.nit = Math.min(this.NM, this.nit + 0.13 * dt);
       if ((this.skidTimer -= dt) <= 0 && this.pvy === 0) {
         this.skidTimer = 0.035;
@@ -3968,15 +5277,20 @@ export class RedlineEngine {
     } else {
       if (this.driftScore > 0) {
         if ((this.driftClearTimer -= dt) <= 0) {
-          if (this.driftScore >= 120) {
+          if (inDriftEvent && this.race) {
+            this.race.driftBankedScore += this.driftScore;
+            this.notifyFeed(`Drift banked +${this.driftScore.toLocaleString()} pts`, '#7fe6ff', 1.4);
+          } else if (this.driftScore >= 120) {
             const cashBonus = Math.min(1200, Math.round(this.driftScore * 0.18));
             this.save.cash += cashBonus;
             this.notifyFeed(`Drift ${this.driftScore.toLocaleString()} pts · +$${cashBonus}`, '#ffd08a', 1.8);
           }
           this.driftScore = 0;
+          this.driftChain = inDriftSection ? 2 : 1;
           this.drT = 0;
         }
       } else {
+        this.driftChain = inDriftSection ? 2 : 1;
         this.drT = 0;
       }
     }
@@ -4044,7 +5358,13 @@ export class RedlineEngine {
       this.pz = posObj.z;
       this.vx = velObj.vx;
       this.vz = velObj.vz;
+      if (this.driftScore > 0 && inDriftEvent) {
+        this.notifyFeed('Wall hit — drift chain reset!', '#ff2a3d', 1.4);
+      }
       this.driftScore = 0;
+      this.driftChain = inDriftSection ? 2 : 1;
+      this.drT = 0;
+      this.driftClearTimer = 0;
       if (solidImp > 6) {
         this.shake = Math.max(this.shake, Math.min(0.65, solidImp / 36));
         this.hp = Math.max(5, this.hp - solidImp * 0.22);
@@ -4070,6 +5390,15 @@ export class RedlineEngine {
       } else {
         this.vx *= -0.25;
         this.vz *= -0.25;
+      }
+      if (this.driftScore > 0 || this.drT > 0) {
+        if (inDriftEvent && this.driftScore > 0) {
+          this.notifyFeed('Wall hit — drift chain reset!', '#ff2a3d', 1.4);
+        }
+        this.driftScore = 0;
+        this.driftChain = inDriftSection ? 2 : 1;
+        this.drT = 0;
+        this.driftClearTimer = 0;
       }
       if (wallHit === 3 && this.lockToastCd <= 0) {
         this.lockToastCd = 2.5;
@@ -4136,11 +5465,17 @@ export class RedlineEngine {
       return;
     }
 
-    // GPS arrival auto-clear
-    if (this.gpsTarget && this.gpsTarget.kind !== 'finale') {
-      if (Math.hypot(this.gpsTarget.x - this.px, this.gpsTarget.z - this.pz) < 24) {
+    // GPS arrival auto-clear & road-graph route updates
+    if (this.gpsTarget) {
+      if (
+        this.gpsTarget.kind !== 'finale' &&
+        Math.hypot(this.gpsTarget.x - this.px, this.gpsTarget.z - this.pz) < 24
+      ) {
         this.say(`Arrived: ${this.gpsTarget.name}`, '#7fe6ff', 2.2);
         this.gpsTarget = null;
+        this.refreshGpsRoute(true);
+      } else {
+        this.refreshGpsRoute(false);
       }
     }
 
@@ -4598,7 +5933,7 @@ export class RedlineEngine {
           this.sparks.emit((this.px + c.x) / 2, this.py, (this.pz + c.z) / 2, 12);
           this.triggerCrashSfx(imp / 30);
           this.notifyFeed('Collision impact', '#ff6b6b', 1.3);
-          this.hp = Math.max(5, this.hp - 5 - imp * 0.22);
+          this.hp = Math.max(5, this.hp - (5 + imp * 0.22));
           if (sp > 20) this.triggerOffence('Hit and run', 2, 800);
         } else if (d2 < 34 && c.hit <= 0 && c.nm <= 0 && sp > 25) {
           c.nm = 4;
@@ -5055,7 +6390,11 @@ export class RedlineEngine {
       if (dToPlayer < 45 && sr.challengeWindow <= 0) {
         sr.challengeWindow = 7.0;
         sr.highBeamT = 1.1;
-        this.notifyFeed(`${sr.name} flashed high-beams! Press [L] to duel`, '#7fe6ff', 2.8);
+        this.notifyFeed(
+          `${sr.name} flashed high-beams! Press [${formatKeyLabel(this.settings.keyBindings.headlightsDuel)}] to duel`,
+          '#7fe6ff',
+          2.8,
+        );
       } else if (sr.challengeWindow > 0) {
         sr.challengeWindow = Math.max(0, sr.challengeWindow - dt);
       }
@@ -5194,7 +6533,7 @@ export class RedlineEngine {
   private updateSpeedBreaker(dt: number): void {
     this.pursuitBreakerSlowmo = Math.max(0, this.pursuitBreakerSlowmo - dt);
     const active = !!(
-      (this.keys.q || this.touchBreaker || this.gpBreaker) &&
+      (this.isActionHeld('speedBreaker') || this.touchBreaker || this.gpBreaker) &&
       this.sbMeter > 0.02 &&
       this.screen === 'playing'
     );
@@ -5361,14 +6700,16 @@ export class RedlineEngine {
   }
 
   private updateDayNightAtmosphere(dt: number, garageMode: boolean): void {
-    if (!this.save.timeLocked && this.screen === 'playing') {
+    const isPhoto = this.screen === 'photomode';
+    if (!isPhoto && !this.save.timeLocked && this.screen === 'playing') {
       const hoursPerSec = 24 / (Math.max(4, this.save.dayLengthMin) * 60);
       this.save.clockHour = normalizeClockHour(
         this.save.clockHour + hoursPerSec * dt * this.debugTimeScaleClock,
       );
     }
+    const activeHour = isPhoto ? this.photoClockHour : this.save.clockHour;
     this.dayNight = evaluateDayNightState(
-      this.save.clockHour,
+      activeHour,
       this.save.sunsetTintStrength,
       this.save.moonPhaseIdx,
       this.save.moonBrightness,
@@ -5383,9 +6724,10 @@ export class RedlineEngine {
       this.sunLight.position.set(this.px - 10, this.py + 18, this.pz + 14);
       this.sunLight.target.position.set(this.px, this.py, this.pz);
       this.sunLight.target.updateMatrixWorld();
+      this.scene.environmentIntensity = 0.85;
       this.buildingAssets.windowUniforms.uNightFactor.value = 0;
       this.policeStrobeLight.intensity = 0;
-      this.renderer.toneMappingExposure = 1.0;
+      this.renderer.toneMappingExposure = 1.0 * this.settings.exposure;
       return;
     }
 
@@ -5403,10 +6745,16 @@ export class RedlineEngine {
     this.skyDome.mesh.position.set(this.px, 0, this.pz);
     this.skyDome.uniforms.uTopColor.value.setHex(dn.skyTopHex);
     this.skyDome.uniforms.uHorizonColor.value.setHex(dn.skyHorizonHex);
+    this.skyDome.uniforms.uFogColor.value.setHex(dn.fogHex);
     this.skyDome.uniforms.uSunDir.value.set(dn.sunDir[0], dn.sunDir[1], dn.sunDir[2]).normalize();
     this.skyDome.uniforms.uSunColor.value.setHex(dn.shadowLightHex);
     this.skyDome.uniforms.uSunsetBell.value = dn.sunsetBell;
     this.skyDome.uniforms.uNightFactor.value = dn.nightFactor;
+    this.skyDome.uniforms.uHazeStrength.value = getHorizonHazeStrength(
+      this.settings.qualityPreset,
+      dn.sunsetBell,
+      dn.nightFactor,
+    );
 
     this.starfield.points.position.set(this.px, 0, this.pz);
     this.starfield.uniforms.uStarAlpha.value = dn.starAlpha;
@@ -5422,22 +6770,33 @@ export class RedlineEngine {
     const dir = dn.isMoonActive ? dn.moonDir : dn.sunDir;
     this.sunLight.color.setHex(dn.shadowLightHex);
     this.sunLight.intensity = dn.shadowLightIntensity;
-    this.sunLight.position.set(this.px + dir[0] * 88, this.py + Math.max(18, dir[1] * 88), this.pz + dir[2] * 88);
-    this.sunLight.target.position.set(this.px, this.py, this.pz);
+    // Texel-snap shadow target so high-res sun shadows stay rock-steady while driving
+    let tx = this.px;
+    let tz = this.pz;
+    if (this.activeShadowMapSize > 0) {
+      const cfg = getShadowPresetConfig(this.settings.qualityPreset);
+      const texelWorld = (cfg.frustum * 2) / this.activeShadowMapSize;
+      if (texelWorld > 0.001) {
+        tx = Math.round(this.px / texelWorld) * texelWorld;
+        tz = Math.round(this.pz / texelWorld) * texelWorld;
+      }
+    }
+    this.sunLight.position.set(tx + dir[0] * 92, this.py + Math.max(18, dir[1] * 92), tz + dir[2] * 92);
+    this.sunLight.target.position.set(tx, this.py, tz);
     this.sunLight.target.updateMatrixWorld();
 
-    this.renderer.toneMappingExposure = dn.exposure;
+    this.renderer.toneMappingExposure = dn.exposure * this.settings.exposure;
     this.scene.environmentIntensity = dn.envIntensity;
 
     // Building windows night shader
     this.buildingAssets.windowUniforms.uNightFactor.value = dn.windowGlow;
     this.buildingAssets.windowUniforms.uTime.value = this.time;
-    this.buildingAssets.windowUniforms.uQuality.value = this.save.qualityPreset === 'low' ? 0 : 1;
+    this.buildingAssets.windowUniforms.uQuality.value = this.settings.qualityPreset === 'low' ? 0 : 1;
 
     // Instanced streetlights + pooled 6 PointLights
     const maxLampLights = this.isSoftwareGl
       ? 0
-      : this.save.qualityPreset === 'low'
+      : this.settings.qualityPreset === 'low'
         ? 2
         : TUNING.maxRealLampPointLights;
     this.streetLamps.update(
@@ -5503,24 +6862,54 @@ export class RedlineEngine {
       this.policeStrobeLight.intensity = 0;
     }
 
-    // Throttled sky reflection probe refresh every ~5s (or large clock jump)
+    // Throttled sky reflection probe refresh driven by preset schedule (or large clock jump)
     const nowMs = performance.now();
-    const hourJump = !Number.isFinite(this.lastEnvClockHour) || Math.abs(dn.clockHour - this.lastEnvClockHour) > 0.4;
+    const refreshSec = getEnvRefreshIntervalSec(this.settings.qualityPreset);
+    const hourJump = !Number.isFinite(this.lastEnvClockHour) || Math.abs(dn.clockHour - this.lastEnvClockHour) > 0.35;
     if (
       !this.isSoftwareGl &&
-      this.save.qualityPreset !== 'low' &&
-      (nowMs - this.lastEnvRefreshMs >= TUNING.envRefreshSec * 1000 || hourJump)
+      refreshSec > 0 &&
+      (nowMs - this.lastEnvRefreshMs >= refreshSec * 1000 || hourJump)
     ) {
-      this.lastEnvRefreshMs = nowMs;
-      this.lastEnvClockHour = dn.clockHour;
-      this.envSkyMat.color.setHex(dn.skyHorizonHex);
-      this.envTopSphereMat.color.setHex(dn.skyTopHex);
-      const nextEnv = this.pmrem.fromScene(this.envSkyScene, 0.04);
-      const prevEnv = this.envRenderTarget;
-      this.envRenderTarget = nextEnv;
-      this.scene.environment = nextEnv.texture;
-      if (prevEnv) prevEnv.dispose();
+      this.refreshEnvProbe(dn, false);
     }
+  }
+
+  private refreshEnvProbe(dn: DayNightState, force: boolean): void {
+    if (!this.pmrem || !this.envSkyScene) return;
+    if (!force && this.isSoftwareGl) return;
+    this.lastEnvRefreshMs = performance.now();
+    this.lastEnvClockHour = dn.clockHour;
+    this.envSkyMat.color.setHex(dn.skyHorizonHex);
+    this.envTopSphereMat.color.setHex(dn.skyTopHex);
+    this.envGroundMat.color.setHex(dn.ambientGroundHex);
+    const dir = dn.isMoonActive ? dn.moonDir : dn.sunDir;
+    this.envSunDisc.position.set(dir[0] * 16, Math.max(1.5, dir[1] * 16), dir[2] * 16);
+    this.envSunDisc.lookAt(0, 0, 0);
+    this.envSunDiscMat.color.setHex(dn.shadowLightHex);
+    this.envSunDisc.visible = true;
+    const nextEnv = this.pmrem.fromScene(this.envSkyScene, 0.03);
+    const prevEnv = this.envRenderTarget;
+    this.envRenderTarget = nextEnv;
+    this.scene.environment = nextEnv.texture;
+    if (prevEnv) prevEnv.dispose();
+  }
+
+  public async loadAssets(onProgress: (p: AssetLoadProgress) => void): Promise<AssetLoadProgress> {
+    const res = await this.assetPipeline.loadManifest('./assets/manifest.json', onProgress);
+    this.loadedAssetIds = [...res.loadedIds];
+    this.failedAssetIds = [...res.failedIds];
+    const testGltf = this.assetPipeline.getGlb('test_prop_beacon');
+    if (testGltf && !this.disposed && !this.testGlbProp) {
+      const prop = testGltf.scene;
+      const gx = 13.5;
+      const gz = 18;
+      prop.position.set(gx, groundHeight(gx, gz), gz);
+      this.scene.add(prop);
+      this.testGlbProp = prop;
+    }
+    this.emitSnapshot(true);
+    return res;
   }
 
   private placeOnGround(m: THREE.Object3D, x: number, z: number, rotY: number, level: RoadLevel = 0): void {
@@ -5570,6 +6959,7 @@ export class RedlineEngine {
       this.screen !== 'playing' &&
       this.screen !== 'garage' &&
       this.screen !== 'paused' &&
+      this.screen !== 'photomode' &&
       !cutsceneMode;
     if (garageMode !== this.garageVisPrev) {
       this.garageVisPrev = garageMode;
@@ -5580,7 +6970,9 @@ export class RedlineEngine {
     this.syncHidingBays(!garageMode && !attractMode && !cutsceneMode);
 
     if (garageMode) {
-      this.ch += dt * 0.3;
+      if (!this.carSheetActive || this.carSheetCamPreset === 'orbit') {
+        this.ch += dt * 0.3;
+      }
     } else if (this.screen === 'playing') {
       this.ch += angleDiff(this.h, this.ch) * Math.min(1, dt * 4.8);
     }
@@ -5601,7 +6993,7 @@ export class RedlineEngine {
     const fxP = Math.sin(this.h);
     const fzP = Math.cos(this.h);
     const vfP = this.vx * fxP + this.vz * fzP;
-    const playerBraking = !!(this.keys.s || this.keys.arrowdown || this.touchBrake || this.gpBrake);
+    const playerBraking = !!(this.isActionHeld('brake') || this.touchBrake || this.gpBrake);
     const playerReversing = vfP < -1.2;
 
     this.playerMesh.position.set(this.px, this.py, this.pz);
@@ -5617,6 +7009,7 @@ export class RedlineEngine {
       this.hp < 25,
       this.time,
       this.dayNight.nightFactor,
+      garageMode,
     );
     const playerUd = this.playerMesh.userData as CarMeshUserData;
     const flamesOn = this.bo || this.shiftBoost > 0;
@@ -5640,9 +7033,76 @@ export class RedlineEngine {
     }
     animateCarWheels(this.playerMesh, pSpd * dt * 2.1, -this.steer * 0.42);
 
-    const preset = this.save.qualityPreset;
+    const preset = this.settings.qualityPreset;
+    const fogFar = this.scene.fog instanceof THREE.Fog ? this.scene.fog.far : this.dayNight.fogFar;
+    const fogFarSq = fogFar > 0 ? fogFar * fogFar : Infinity;
     let totalVehicleTris = 0;
-    totalVehicleTris += updateVehicleLod(this.playerMesh, 0, preset, true);
+    totalVehicleTris += updateVehicleLod(this.playerMesh, 0, preset, true, fogFar);
+    setCarCastShadow(this.playerMesh, preset !== 'low');
+
+    this.distantVehicles.beginFrame();
+    const useDistantInstancing = !garageMode && !attractMode;
+    this.distantVehicles.setVisible(useDistantInstancing);
+    this.shadowCandMeshes.length = 0;
+    this.shadowCandDistSq.length = 0;
+
+    const pushDistantOrCandidate = (
+      m: THREE.Group,
+      d2: number,
+      x: number,
+      y: number,
+      z: number,
+      heading: number,
+      headlights: boolean,
+      highBeams: boolean,
+      braking: boolean,
+      leftInd: boolean,
+      rightInd: boolean,
+      copFlashing = false,
+      copPhase = 0,
+    ): void => {
+      if (d2 > fogFarSq) {
+        m.visible = false;
+        setCarCastShadow(m, false);
+        return;
+      }
+      const ud = m.userData as CarMeshUserData;
+      const lod = ud.currentLod ?? -1;
+      if (lod === 2 && useDistantInstancing) {
+        m.visible = false;
+        setCarCastShadow(m, false);
+        const bs = ud.bodyScale ?? [2.0, 0.7, 4.4];
+        this.distantVehicles.addCar(
+          {
+            x,
+            y,
+            z,
+            heading,
+            silhouette: ud.silhouette ?? 'coupe',
+            bw: bs[0],
+            bh: bs[1],
+            bl: bs[2],
+            colorHex: ud.baseColorHex ?? 0x8899aa,
+            hasCargoBox: ud.hasCargoBox,
+            headlights,
+            highBeams,
+            braking,
+            leftInd,
+            rightInd,
+            copFlashing,
+            copPhase,
+          },
+          this.camera.quaternion,
+          this.time,
+          this.dayNight.nightFactor,
+        );
+      } else if (m.visible && (lod === 0 || lod === 1)) {
+        this.shadowCandMeshes.push(m);
+        this.shadowCandDistSq.push(d2);
+      } else {
+        setCarCastShadow(m, false);
+      }
+    };
 
     const activeTrafficLim = this.getActiveTrafficLimit();
     if (!garageMode && !attractMode) {
@@ -5652,42 +7112,67 @@ export class RedlineEngine {
         const dz = c.z - this.pz;
         const d2 = dx * dx + dz * dz;
         if (totalVehicleTris < TUNING.maxVehicleTris) {
-          totalVehicleTris += updateVehicleLod(c.m, d2, preset, false);
+          totalVehicleTris += updateVehicleLod(c.m, d2, preset, false, fogFar);
         } else {
           c.m.visible = false;
+          (c.m.userData as CarMeshUserData).currentLod = -1;
         }
-        if (c.m.visible) {
+        const ud = c.m.userData as CarMeshUserData;
+        const isHead = lightsOn || c.highBeamT > 0;
+        const isHigh = c.highBeamT > 0;
+        const isBrk = c.v < 4 || c.evadeT > 0 || c.isYielding;
+        const isHazard = c.hit > 0 || c.hazardT > 0;
+        const isLeft = c.turnInd === -1 || isHazard;
+        const isRight = c.turnInd === 1 || isHazard;
+        if (ud.currentLod === 2) {
+          pushDistantOrCandidate(c.m, d2, c.x, groundHeight(c.x, c.z), c.z, c.h, isHead, isHigh, isBrk, isLeft, isRight);
+        } else if (c.m.visible) {
           this.placeOnGround(c.m, c.x, c.z, c.h);
           animateCarWheels(c.m, c.v * dt * 1.8, 0);
           updateCarLights(
             c.m,
-            lightsOn || c.highBeamT > 0,
-            c.highBeamT > 0,
-            c.v < 4 || c.evadeT > 0 || c.isYielding,
+            isHead,
+            isHigh,
+            isBrk,
             false,
             c.turnInd === -1,
             c.turnInd === 1,
-            c.hit > 0 || c.hazardT > 0,
+            isHazard,
             this.time,
             this.dayNight.nightFactor,
           );
+          pushDistantOrCandidate(c.m, d2, c.x, c.m.position.y, c.z, c.h, isHead, isHigh, isBrk, isLeft, isRight);
+        } else {
+          setCarCastShadow(c.m, false);
         }
       }
       for (const pc of this.patrolCops) {
         const dx = pc.x - this.px;
         const dz = pc.z - this.pz;
-        totalVehicleTris += updateVehicleLod(pc.m, dx * dx + dz * dz, preset, false);
-        if (pc.m.visible) {
-          this.placeOnGround(pc.m, pc.x, pc.z, pc.ax === 0 ? (pc.dir > 0 ? 0 : Math.PI) : pc.dir > 0 ? Math.PI / 2 : -Math.PI / 2);
+        const d2 = dx * dx + dz * dz;
+        totalVehicleTris += updateVehicleLod(pc.m, d2, preset, false, fogFar);
+        const h = pc.ax === 0 ? (pc.dir > 0 ? 0 : Math.PI) : pc.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+        const ud = pc.m.userData as CarMeshUserData;
+        if (ud.currentLod === 2) {
+          pushDistantOrCandidate(pc.m, d2, pc.x, groundHeight(pc.x, pc.z), pc.z, h, lightsOn, false, false, false, false);
+        } else if (pc.m.visible) {
+          this.placeOnGround(pc.m, pc.x, pc.z, h);
           updateCarLights(pc.m, lightsOn, false, false, false, false, false, false, this.time, this.dayNight.nightFactor);
+          pushDistantOrCandidate(pc.m, d2, pc.x, pc.m.position.y, pc.z, h, lightsOn, false, false, false, false);
+        } else {
+          setCarCastShadow(pc.m, false);
         }
       }
       if (this.streetRacer) {
         const sr = this.streetRacer;
         const dx = sr.x - this.px;
         const dz = sr.z - this.pz;
-        totalVehicleTris += updateVehicleLod(sr.m, dx * dx + dz * dz, preset, false);
-        if (sr.m.visible) {
+        const d2 = dx * dx + dz * dz;
+        totalVehicleTris += updateVehicleLod(sr.m, d2, preset, false, fogFar);
+        const ud = sr.m.userData as CarMeshUserData;
+        if (ud.currentLod === 2) {
+          pushDistantOrCandidate(sr.m, d2, sr.x, groundHeight(sr.x, sr.z), sr.z, sr.h, lightsOn || sr.highBeamT > 0, sr.highBeamT > 0, sr.v < 4, false, false);
+        } else if (sr.m.visible) {
           this.placeOnGround(sr.m, sr.x, sr.z, sr.h, 0);
           updateCarLights(
             sr.m,
@@ -5702,6 +7187,9 @@ export class RedlineEngine {
             this.dayNight.nightFactor,
           );
           animateCarWheels(sr.m, sr.v * dt * 2.0, 0);
+          pushDistantOrCandidate(sr.m, d2, sr.x, sr.m.position.y, sr.z, sr.h, lightsOn || sr.highBeamT > 0, sr.highBeamT > 0, sr.v < 4, false, false);
+        } else {
+          setCarCastShadow(sr.m, false);
         }
       }
     }
@@ -5709,27 +7197,51 @@ export class RedlineEngine {
       for (const c of this.cops) {
         const dx = c.x - this.px;
         const dz = c.z - this.pz;
-        totalVehicleTris += updateVehicleLod(c.m, dx * dx + dz * dz, preset, false);
-        if (c.m.visible) {
+        const d2 = dx * dx + dz * dz;
+        totalVehicleTris += updateVehicleLod(c.m, d2, preset, false, fogFar);
+        const ud = c.m.userData as CarMeshUserData;
+        if (ud.currentLod === 2 && useDistantInstancing) {
+          const wy = groundHeight(c.x, c.z) + (c.level === 1 ? 9.2 : 0);
+          pushDistantOrCandidate(c.m, d2, c.x, wy, c.z, c.h, true, true, c.v < 6, false, false, true, c.x >> 3);
+        } else if (c.m.visible) {
           this.placeOnGround(c.m, c.x, c.z, c.h, c.level);
           flashCopLights(c.m, this.time, c.x >> 3);
           updateCarLights(c.m, true, true, c.v < 6, false, false, false, false, this.time, this.dayNight.nightFactor);
           animateCarWheels(c.m, c.v * dt * 2.0, 0);
+          pushDistantOrCandidate(c.m, d2, c.x, c.m.position.y, c.z, c.h, true, true, c.v < 6, false, false, true, c.x >> 3);
+        } else {
+          setCarCastShadow(c.m, false);
         }
       }
       if (this.race) {
         for (const v of this.race.R) {
           const dx = v.x - this.px;
           const dz = v.z - this.pz;
-          totalVehicleTris += updateVehicleLod(v.m, dx * dx + dz * dz, preset, false);
-          if (v.m.visible) {
+          const d2 = dx * dx + dz * dz;
+          totalVehicleTris += updateVehicleLod(v.m, d2, preset, false, fogFar);
+          const ud = v.m.userData as CarMeshUserData;
+          if (ud.currentLod === 2 && useDistantInstancing) {
+            pushDistantOrCandidate(v.m, d2, v.x, v.y, v.z, v.h, lightsOn, false, false, false, false);
+          } else if (v.m.visible) {
             v.m.position.set(v.x, v.y, v.z);
             v.m.rotation.set(0, v.h, 0);
             updateCarLights(v.m, lightsOn, false, false, false, false, false, false, this.time, this.dayNight.nightFactor);
             animateCarWheels(v.m, v.v * dt * 2.0, 0);
+            pushDistantOrCandidate(v.m, d2, v.x, v.y, v.z, v.h, lightsOn, false, false, false, false);
+          } else {
+            setCarCastShadow(v.m, false);
           }
         }
       }
+    }
+    this.distantVehicles.commit();
+    const shadowSet = selectNearestShadowCasterIndices(
+      this.shadowCandDistSq,
+      preset === 'low' ? 0 : 4,
+      65 * 65,
+    );
+    for (let i = 0; i < this.shadowCandMeshes.length; i++) {
+      setCarCastShadow(this.shadowCandMeshes[i], shadowSet.has(i));
     }
     this.activeVehicleTris = totalVehicleTris;
     for (const o of this.obstacles) {
@@ -5780,7 +7292,7 @@ export class RedlineEngine {
       !cutsceneMode &&
       this.race &&
       this.race.i < this.race.W.length &&
-      (this.race.ty === 'sprint' || this.race.ty === 'circuit' || this.race.ty === 'knockout')
+      (this.race.ty === 'sprint' || this.race.ty === 'circuit' || this.race.ty === 'knockout' || this.race.ty === 'drift')
     ) {
       const wp = this.race.W[this.race.i];
       const prev = this.race.i > 0 ? this.race.W[this.race.i - 1] : [this.px, this.pz, this.pLevel];
@@ -5810,6 +7322,12 @@ export class RedlineEngine {
       this.raceBarriers[bi].visible = false;
     }
 
+    if (playerUd.lod0Group) playerUd.lod0Group.visible = true;
+    if (playerUd.lod0Wheels) playerUd.lod0Wheels.visible = true;
+    if (playerUd.canopyMesh) playerUd.canopyMesh.visible = true;
+    this.cockpitRig.group.visible = false;
+    let targetFov = 62 + Math.min(1.15, pSpd / this.MV) * 16 + (this.bo ? 11.5 : 0);
+
     if (cutsceneMode && this.cutscene) {
       this.menuCops.forEach((m) => (m.visible = false));
       const ang = this.time * 0.55;
@@ -5824,19 +7342,81 @@ export class RedlineEngine {
     } else {
       this.menuCops.forEach((m) => (m.visible = false));
       if (garageMode) {
-        const gDist =
-          this.debugGarageBody === 'bus'
-            ? 12.2
-            : this.debugGarageBody === 'truck' || this.debugGarageBody === 'van'
-              ? 10.6
-              : 9.0;
+        const gUd = this.playerMesh.userData as CarMeshUserData;
+        const gLen = gUd.measuredBounds?.tableLength ?? gUd.bodyScale?.[2] ?? 4.5;
+        const gHgt = gUd.measuredBounds?.tableHeight ?? gUd.bodyScale?.[1] ?? 1.4;
+        const preset = this.carSheetActive ? this.carSheetCamPreset : 'orbit';
         this.garageRoom.position.set(this.px, this.py, this.pz);
-        this.camera.position.set(
-          this.px + Math.sin(this.ch) * gDist,
-          (this.debugGarageBody === 'bus' || this.debugGarageBody === 'truck' ? 2.8 : 2.4) + this.py,
-          this.pz + Math.cos(this.ch) * gDist,
+        if (preset === 'side') {
+          const ang = this.h + Math.PI * 0.5;
+          const dist = Math.max(5.8, gLen * 1.32);
+          this.camera.position.set(
+            this.px + Math.sin(ang) * dist,
+            this.py + Math.max(0.95, gHgt * 0.54),
+            this.pz + Math.cos(ang) * dist,
+          );
+          this.camera.lookAt(this.px, this.py + gHgt * 0.48, this.pz);
+        } else if (preset === 'front') {
+          const ang = this.h;
+          const dist = Math.max(4.6, gLen * 1.1);
+          this.camera.position.set(
+            this.px + Math.sin(ang) * dist,
+            this.py + Math.max(0.9, gHgt * 0.52),
+            this.pz + Math.cos(ang) * dist,
+          );
+          this.camera.lookAt(this.px, this.py + gHgt * 0.46, this.pz);
+        } else if (preset === 'rear') {
+          const ang = this.h + Math.PI;
+          const dist = Math.max(4.6, gLen * 1.1);
+          this.camera.position.set(
+            this.px + Math.sin(ang) * dist,
+            this.py + Math.max(0.9, gHgt * 0.52),
+            this.pz + Math.cos(ang) * dist,
+          );
+          this.camera.lookAt(this.px, this.py + gHgt * 0.46, this.pz);
+        } else {
+          const gDist =
+            this.debugGarageBody === 'bus' || gLen > 7.5
+              ? 12.2
+              : this.debugGarageBody === 'truck' || this.debugGarageBody === 'van' || gLen > 5.8
+                ? 10.6
+                : Math.max(8.4, gLen * 1.65);
+          this.camera.position.set(
+            this.px + Math.sin(this.ch) * gDist,
+            Math.max(2.1, gHgt * 1.38) + this.py,
+            this.pz + Math.cos(this.ch) * gDist,
+          );
+          this.camera.lookAt(this.px, Math.max(0.85, gHgt * 0.52) + this.py, this.pz);
+        }
+      } else if (this.screen === 'photomode') {
+        const flySpeed = 14 * dt;
+        const fFwd = (this.keys.w || this.keys.arrowup ? 1 : 0) - (this.keys.s || this.keys.arrowdown ? 1 : 0);
+        const fSide = (this.keys.d || this.keys.arrowright ? 1 : 0) - (this.keys.a || this.keys.arrowleft ? 1 : 0);
+        const fUp = (this.keys.e ? 1 : 0) - (this.keys.q ? 1 : 0);
+        if (fFwd !== 0 || fSide !== 0 || fUp !== 0) {
+          _photoForward.set(-Math.sin(this.photoOrbitYaw), 0, -Math.cos(this.photoOrbitYaw));
+          _photoRight.set(Math.cos(this.photoOrbitYaw), 0, -Math.sin(this.photoOrbitYaw));
+          this.photoPanX += (_photoForward.x * fFwd + _photoRight.x * fSide) * flySpeed;
+          this.photoPanZ += (_photoForward.z * fFwd + _photoRight.z * fSide) * flySpeed;
+          this.photoPanY += fUp * flySpeed;
+          this.clampPhotoPan();
+        }
+        _photoTarget.set(
+          this.px + this.photoPanX,
+          this.py + this.photoPanY,
+          this.pz + this.photoPanZ,
         );
-        this.camera.lookAt(this.px, 1 + this.py, this.pz);
+        const cosP = Math.cos(this.photoOrbitPitch);
+        const ox = Math.sin(this.photoOrbitYaw) * cosP * this.photoOrbitDist;
+        const oy = Math.sin(this.photoOrbitPitch) * this.photoOrbitDist;
+        const oz = Math.cos(this.photoOrbitYaw) * cosP * this.photoOrbitDist;
+        const cx = _photoTarget.x + ox;
+        const cz = _photoTarget.z + oz;
+        const cy = Math.max(groundHeight(cx, cz) + 0.45, _photoTarget.y + oy);
+        this.camera.position.set(cx, cy, cz);
+        this.camera.lookAt(_photoTarget);
+        targetFov = this.photoFov;
+        this.fov = this.photoFov;
       } else if (this.arrestSnap) {
         const ang = this.time * 0.75;
         this.camera.position.set(
@@ -5847,54 +7427,184 @@ export class RedlineEngine {
         this.camera.lookAt(this.px, this.py + 0.9, this.pz);
       } else {
         const spNorm = Math.min(1.2, pSpd / this.MV);
-        const camDist = 8.9 + spNorm * 1.4 + (this.bo ? 1.05 : 0);
+        const profile = computeCameraProfile(
+          this.settings.cameraView,
+          this.lookBackHeld,
+          spNorm,
+          this.bo,
+          playerUd.bodyScale,
+        );
         const rxCam = -fz;
         const rzCam = fx;
         const latVel = this.vx * rxCam + this.vz * rzCam;
-        const driftSwing = Math.max(-1.8, Math.min(1.8, latVel * 0.085));
-        const tx = this.px - fx * camDist - rxCam * driftSwing;
-        const tz = this.pz - fz * camDist - rzCam * driftSwing;
-        const highSpdHum = spNorm > 0.75 ? Math.sin(this.time * 42) * 0.025 * spNorm : 0;
-        const ty = Math.max(groundHeight(tx, tz) + 2.1, this.py + 3.45 + highSpdHum);
+        const driftSwing =
+          profile.driftSwingScale > 0
+            ? Math.max(-1.8, Math.min(1.8, latVel * profile.driftSwingScale))
+            : 0;
+        const tx = this.px + fx * profile.forwardOffset - rxCam * driftSwing;
+        const tz = this.pz + fz * profile.forwardOffset - rzCam * driftSwing;
+        const highSpdHum =
+          spNorm > 0.72 ? Math.sin(this.time * 42) * 0.025 * spNorm * profile.shakeScale : 0;
+        const minClear = profile.hideChassis === 'none' ? 2.0 : 0.35;
+        const ty = Math.max(groundHeight(tx, tz) + minClear, this.py + profile.height + highSpdHum);
         _camTarget.set(tx, ty, tz);
-        if (this.camInit) {
+        if (this.camInit || profile.lerpRate <= 0) {
           this.camera.position.copy(_camTarget);
           this.camInit = false;
         } else {
-          this.camera.position.lerp(_camTarget, 1 - Math.exp(-dt * 13));
+          this.camera.position.lerp(_camTarget, 1 - Math.exp(-dt * profile.lerpRate));
         }
         const nitroShake = this.bo ? Math.min(0.11, 0.045 + (pSpd / this.MV) * 0.055) : 0;
-        const totalShake = Math.max(this.shake, nitroShake);
+        const totalShake = Math.max(this.shake, nitroShake) * profile.shakeScale;
         if (totalShake > 0) {
           this.camera.position.x += (Math.random() - 0.5) * totalShake;
           this.camera.position.y += (Math.random() - 0.5) * totalShake * 0.65;
           this.camera.position.z += (Math.random() - 0.5) * totalShake;
         }
         _lookTarget.set(
-          this.px + fx * 15 - rxCam * (this.steer * 1.8),
-          this.py + 1.32,
-          this.pz + fz * 15 - rzCam * (this.steer * 1.8),
+          this.px + fx * profile.lookForward - rxCam * (this.steer * profile.steerLookScale),
+          this.py + (profile.hideChassis === 'none' ? 1.32 : profile.height * 0.92),
+          this.pz + fz * profile.lookForward - rzCam * (this.steer * profile.steerLookScale),
         );
         this.camera.lookAt(_lookTarget);
-        this.camera.rotateZ(-this.steer * (this.dr ? 0.068 : 0.032));
+        if (profile.rollTilt > 0) {
+          this.camera.rotateZ(-this.steer * (this.dr ? profile.rollTilt * 2.1 : profile.rollTilt));
+        }
+
+        if (profile.hideChassis === 'full') {
+          if (playerUd.lod0Group) playerUd.lod0Group.visible = false;
+          if (playerUd.lod0Wheels) playerUd.lod0Wheels.visible = false;
+          if (playerUd.flames) {
+            for (let i = 0; i < playerUd.flames.length; i++) playerUd.flames[i].visible = false;
+          }
+        } else if (profile.hideChassis === 'canopy') {
+          if (playerUd.canopyMesh) playerUd.canopyMesh.visible = false;
+        }
+
+        this.cockpitRig.group.visible = profile.showCockpit;
+        if (profile.showCockpit) {
+          this.cockpitRig.wheel.rotation.z = this.steer * 0.85;
+        }
+        const allowBoostFov =
+          this.bo && this.settings.postFx.enabled && this.settings.postFx.fovKick;
+        targetFov =
+          profile.baseFov +
+          Math.min(1.15, pSpd / this.MV) * profile.speedFov +
+          (allowBoostFov ? profile.boostFov : 0);
       }
     }
 
-    const sp = pSpd;
-    const targetFov = 62 + Math.min(1.15, sp / this.MV) * 16 + (this.bo ? 11.5 : 0);
     this.fov += (targetFov - this.fov) * Math.min(1, dt * 4.5);
     this.camera.fov = this.fov;
     this.camera.updateProjectionMatrix();
 
     this.exhaustParticles.update(dt, this.camera.quaternion, !garageMode && !cutsceneMode);
+    const fullW = this.container.clientWidth || window.innerWidth;
+    const fullH = this.container.clientHeight || window.innerHeight;
     this.renderer.setScissorTest(false);
+    this.renderer.setViewport(0, 0, fullW, fullH);
     resetVehicleRenderCounters();
-    this.renderer.render(this.scene, this.camera);
-    this.lastRenderCalls = this.renderer.info.render.calls;
-    this.lastRenderTris = this.renderer.info.render.triangles;
+    this.postFx.updateUniforms(
+      pSpd / Math.max(1, this.MV),
+      this.bo,
+      this.time,
+      this.screen === 'photomode',
+    );
+    const glarePreset = getSunGlareStrength(this.settings.qualityPreset);
+    if (glarePreset > 0 && !garageMode) {
+      this._sunGlareDir.set(
+        this.dayNight.sunDir[0],
+        this.dayNight.sunDir[1],
+        this.dayNight.sunDir[2],
+      ).normalize();
+      this.camera.getWorldDirection(this._camFwd);
+      const dotSun = this._camFwd.dot(this._sunGlareDir);
+      const glareAmt = computeSunGlareFactor(
+        dotSun,
+        this.dayNight.sunElevation,
+        this.dayNight.nightFactor,
+        glarePreset,
+      );
+      if (glareAmt > 0.004) {
+        this._sunGlareWorld.copy(this.camera.position).addScaledVector(this._sunGlareDir, 600).project(this.camera);
+        this.postFx.updateSunGlare(
+          glareAmt,
+          this._sunGlareWorld.x * 0.5 + 0.5,
+          this._sunGlareWorld.y * 0.5 + 0.5,
+          this.dayNight.shadowLightHex,
+        );
+      } else {
+        this.postFx.updateSunGlare(0, 0.5, 0.5, this.dayNight.shadowLightHex);
+      }
+    } else {
+      this.postFx.updateSunGlare(0, 0.5, 0.5, 0xffffff);
+    }
+    const renderT0 = performance.now();
+    const frameStats = this.postFx.render();
+    this.lastRenderCalls = frameStats.calls;
+    this.lastRenderTris = frameStats.tris;
     const vehRender = getVehicleRenderCounters();
+    const instStats = this.distantVehicles.getActiveStats();
+    const lod0Cars = vehRender.lod0Cars;
+    const lod1Cars = vehRender.lod1Cars;
+    const lod2Cars = vehRender.lod2Cars + instStats.cars;
+    this.lastVehLod0Count = lod0Cars;
+    this.lastVehLod1Count = lod1Cars;
+    this.lastVehLod2Count = lod2Cars;
+    this.lastVehLod0Avg = lod0Cars > 0 ? vehRender.lod0Calls / lod0Cars : 0;
+    this.lastVehLod1Avg = lod1Cars > 0 ? vehRender.lod1Calls / lod1Cars : 0;
+    this.lastVehLod2Avg = lod2Cars > 0 ? vehRender.lod2Calls / lod2Cars : 0;
     this.lastVehicleRenderCalls = Math.min(this.lastRenderCalls, vehRender.calls);
     this.lastVehicleRenderTris = Math.min(this.lastRenderTris, vehRender.tris);
+
+    // Secondary Rearview Mirror pass (Hood/Bumper/Cockpit only, High/Ultra only — skipped on Low & Medium)
+    const showMirror =
+      this.screen === 'playing' &&
+      !this.arrestSnap &&
+      !this.lookBackHeld &&
+      (this.settings.cameraView === 'hood' ||
+        this.settings.cameraView === 'bumper' ||
+        this.settings.cameraView === 'cockpit') &&
+      isMirrorEnabledForPreset(preset);
+    this.mirrorVisible = showMirror;
+    if (showMirror) {
+      const mx = this.mirrorRect.x;
+      const my = this.mirrorRect.y;
+      const mw = this.mirrorRect.w;
+      const mh = this.mirrorRect.h;
+      const mAspect = mw / Math.max(1, mh);
+      if (Math.abs(this.mirrorAspect - mAspect) > 0.002) {
+        this.mirrorAspect = mAspect;
+        this.mirrorCamera.aspect = mAspect;
+        this.mirrorCamera.updateProjectionMatrix();
+      }
+      const bhMir = playerUd.bodyScale?.[1] ?? 1.4;
+      this.mirrorCamera.position.set(
+        this.px - fxP * 0.4,
+        this.py + Math.max(1.25, bhMir * 0.92),
+        this.pz - fzP * 0.4,
+      );
+      _mirrorLookTarget.set(this.px - fxP * 28, this.py + 0.95, this.pz - fzP * 28);
+      this.mirrorCamera.lookAt(_mirrorLookTarget);
+      const prevPlayerVis = this.playerMesh.visible;
+      const prevCockpitVis = this.cockpitRig.group.visible;
+      this.playerMesh.visible = false;
+      this.cockpitRig.group.visible = false;
+      this.renderer.setScissorTest(true);
+      this.renderer.setScissor(mx, my, mw, mh);
+      this.renderer.setViewport(mx, my, mw, mh);
+      this.renderer.render(this.scene, this.mirrorCamera);
+      this.renderer.setScissorTest(false);
+      this.renderer.setViewport(0, 0, fullW, fullH);
+      this.playerMesh.visible = prevPlayerVis;
+      this.cockpitRig.group.visible = prevCockpitVis;
+    }
+
+    const renderElapsedMs = performance.now() - renderT0;
+    this.measuredRenderTimeMs =
+      this.measuredRenderTimeMs === 0
+        ? renderElapsedMs
+        : this.measuredRenderTimeMs * 0.85 + renderElapsedMs * 0.15;
 
     const nowMs = performance.now();
     if (nowMs - this.lastMinimapMs >= 33) {
@@ -5909,188 +7619,424 @@ export class RedlineEngine {
     const ctx = mm.getContext('2d');
     if (!ctx) return;
 
-    const size = mm.width;
-    const scale = size / 560;
-    ctx.clearRect(0, 0, size, size);
-    ctx.fillStyle = 'rgba(10, 8, 24, 0.78)';
-    ctx.fillRect(0, 0, size, size);
-
-    ctx.strokeStyle = 'rgba(255, 179, 71, 0.32)';
-    ctx.lineWidth = 3;
-    for (let i = -4; i <= 4; i++) {
-      const sx = size / 2 + ((Math.round(this.px / BLOCK_SIZE) + i) * BLOCK_SIZE - this.px) * scale;
-      const sy = size / 2 - ((Math.round(this.pz / BLOCK_SIZE) + i) * BLOCK_SIZE - this.pz) * scale;
-      ctx.beginPath();
-      ctx.moveTo(sx, 0);
-      ctx.lineTo(sx, size);
-      ctx.moveTo(0, sy);
-      ctx.lineTo(size, sy);
-      ctx.stroke();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const rect = mm.getBoundingClientRect();
+    const size = rect.width > 8 ? rect.width : 136;
+    const backingPx = Math.round(size * dpr);
+    if (mm.width !== backingPx || mm.height !== backingPx) {
+      mm.width = backingPx;
+      mm.height = backingPx;
     }
 
-    const dot = (X: number, Z: number, color: string, r: number) => {
-      const x = Math.max(4, Math.min(size - 4, size / 2 + (X - this.px) * scale));
-      const y = Math.max(4, Math.min(size - 4, size / 2 - (Z - this.pz) * scale));
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fill();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, size, size);
+
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+    const radius = size * 0.5 - 2;
+    const rimPinR = radius - 8;
+    const speedKmh = Math.hypot(this.vx, this.vz) * 3.6;
+    const viewRangeM = computeMinimapViewRangeM(speedKmh, this.heat);
+    const pxPerM = radius / viewRangeM;
+
+    const toLocal = (wx: number, wz: number) =>
+      worldToMinimapLocal(wx, wz, this.px, this.pz, this.h, pxPerM, cx, cy);
+
+    const drawPinIcon = (
+      wx: number,
+      wz: number,
+      pinWhenOut: boolean,
+      drawFn: (sx: number, sy: number, clamped: boolean, angleRad: number) => void,
+    ) => {
+      const p = toLocal(wx, wz);
+      if (p.distPx <= rimPinR) {
+        drawFn(p.x, p.y, false, 0);
+      } else if (pinWhenOut) {
+        const pinned = pinToMinimapRim(p.x, p.y, cx, cy, rimPinR);
+        drawFn(pinned.x, pinned.y, true, pinned.angleRad);
+      }
     };
 
+    // 1. Circular Clip & Pre-rendered Static City Layer (rotated & aligned to 3D heading)
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.clip();
+
+    ctx.fillStyle = '#070a11';
+    ctx.fillRect(0, 0, size, size);
+
+    const staticTile = getStaticCityMapCanvas(1);
+    const drawSpanPx = MAP_WORLD_SPAN * pxPerM;
+    const playerU = (this.px + HALF_WORLD) / MAP_WORLD_SPAN;
+    const playerV = (HALF_WORLD - this.pz) / MAP_WORLD_SPAN;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(this.h);
+    ctx.scale(-1, 1);
+    ctx.drawImage(
+      staticTile,
+      -playerU * drawSpanPx,
+      -playerV * drawSpanPx,
+      drawSpanPx,
+      drawSpanPx,
+    );
+    ctx.restore();
+
+    // Subtle dark vignette at radar outer edge for legibility over bright day sky/road scenes
+    const vig = ctx.createRadialGradient(cx, cy, radius * 0.52, cx, cy, radius);
+    vig.addColorStop(0, 'rgba(6, 9, 15, 0)');
+    vig.addColorStop(1, 'rgba(6, 9, 15, 0.52)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, size, size);
+
+    // 2. Active Race Route & Checkpoints
+    if (this.race) {
+      const wps = this.race.W;
+      const startIdx = Math.max(0, this.race.i);
+      if (startIdx < wps.length) {
+        if (this.race.ty === 'drift') {
+          let prevLp = { x: cx, y: cy };
+          for (let q = startIdx; q < wps.length; q++) {
+            const lp = toLocal(wps[q][0], wps[q][1]);
+            const isZone = Boolean(this.race.driftSections[q]);
+            ctx.save();
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(prevLp.x, prevLp.y);
+            ctx.lineTo(lp.x, lp.y);
+            ctx.strokeStyle = isZone ? 'rgba(56, 189, 248, 0.35)' : 'rgba(255, 192, 92, 0.28)';
+            ctx.lineWidth = isZone ? 6.5 : 5.0;
+            ctx.stroke();
+            ctx.strokeStyle = isZone ? '#38bdf8' : '#ffd08a';
+            ctx.lineWidth = isZone ? 2.8 : 2.0;
+            ctx.stroke();
+            ctx.restore();
+            prevLp = lp;
+          }
+        } else {
+          ctx.save();
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          for (let q = startIdx; q < wps.length; q++) {
+            const lp = toLocal(wps[q][0], wps[q][1]);
+            ctx.lineTo(lp.x, lp.y);
+          }
+          ctx.strokeStyle = 'rgba(255, 192, 92, 0.28)';
+          ctx.lineWidth = 5.5;
+          ctx.stroke();
+          ctx.strokeStyle = '#ffd08a';
+          ctx.lineWidth = 2.2;
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Next checkpoint (rim-pinned if outside range)
+        const nextWp = wps[startIdx];
+        drawPinIcon(nextWp[0], nextWp[1], true, (sx, sy, clamped) => {
+          ctx.fillStyle = '#ffb020';
+          ctx.strokeStyle = '#090b10';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(sx, sy, clamped ? 4.2 : 4.8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        });
+      }
+      for (const v of this.race.R) {
+        if (v.out) continue;
+        drawPinIcon(v.x, v.z, false, (sx, sy) => {
+          ctx.fillStyle = '#ff5ad1';
+          ctx.beginPath();
+          ctx.arc(sx, sy, 3.0, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      }
+    }
+
+    // 3. Glowing Road-Graph GPS Route (drawn in free-roam/finale or when target active)
+    if (!this.race && this.gpsTarget) {
+      const gpsColor = this.gpsTarget.kind === 'finale' ? '#d4af37' : '#7fe6ff';
+      const gpsGlow =
+        this.gpsTarget.kind === 'finale'
+          ? 'rgba(212, 175, 55, 0.34)'
+          : 'rgba(127, 230, 255, 0.34)';
+      const pts =
+        this.gpsRoutePoints && this.gpsRoutePoints.length >= 2
+          ? this.gpsRoutePoints
+          : ([
+              [this.px, this.pz],
+              [this.gpsTarget.x, this.gpsTarget.z],
+            ] as Array<[number, number]>);
+
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      const p0 = toLocal(pts[0][0], pts[0][1]);
+      ctx.moveTo(p0.x, p0.y);
+      for (let k = 1; k < pts.length; k++) {
+        const pk = toLocal(pts[k][0], pts[k][1]);
+        ctx.lineTo(pk.x, pk.y);
+      }
+      ctx.strokeStyle = gpsGlow;
+      ctx.lineWidth = 5.5;
+      ctx.stroke();
+      ctx.strokeStyle = gpsColor;
+      ctx.lineWidth = 2.3;
+      ctx.stroke();
+      ctx.restore();
+
+      drawPinIcon(this.gpsTarget.x, this.gpsTarget.z, true, (sx, sy, clamped) => {
+        ctx.fillStyle = gpsColor;
+        ctx.strokeStyle = '#090b10';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        if (clamped) {
+          ctx.arc(sx, sy, 4.3, 0, Math.PI * 2);
+        } else {
+          ctx.moveTo(sx, sy - 5.5);
+          ctx.lineTo(sx + 5, sy);
+          ctx.lineTo(sx, sy + 5.5);
+          ctx.lineTo(sx - 5, sy);
+          ctx.closePath();
+        }
+        ctx.fill();
+        ctx.stroke();
+      });
+    } else if (this.goal && !this.race && !this.gpsTarget) {
+      drawPinIcon(this.goal.x, this.goal.z, true, (sx, sy) => {
+        ctx.fillStyle = '#ffd08a';
+        ctx.beginPath();
+        ctx.arc(sx, sy, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    }
+
+    // 4. Nearby World Places (Safehouse, Dealership, Parts) + rim-pin nearest Safehouse during Cooldown
     const unlockedBoroughs = getEffectiveUnlockedBoroughs(
       this.save,
       this.finaleActive,
       this.save.openWorld,
     );
+    let nearestSafehouse: WorldPlace | null = null;
+    let nearestSafeDist = 1e9;
     for (const wp of WORLD_PLACES) {
       if (wp.boroughIndex >= unlockedBoroughs) continue;
-      if (Math.hypot(wp.x - this.px, wp.z - this.pz) < 420) {
-        const color = wp.kind === 'safehouse' ? '#7fe6ff' : wp.kind === 'dealership' ? '#ffd08a' : '#ff7a1a';
-        dot(wp.x, wp.z, color, 4);
+      const d = Math.hypot(wp.x - this.px, wp.z - this.pz);
+      if (wp.kind === 'safehouse' && d < nearestSafeDist) {
+        nearestSafeDist = d;
+        nearestSafehouse = wp;
+      }
+      if (d <= viewRangeM + 40) {
+        const lp = toLocal(wp.x, wp.z);
+        drawMapPoiIcon(ctx, wp.kind, lp.x, lp.y, 4.8);
       }
     }
+    if (this.heat > 0 && this.cdActive && nearestSafehouse && nearestSafeDist > viewRangeM) {
+      drawPinIcon(nearestSafehouse.x, nearestSafehouse.z, true, (sx, sy) => {
+        drawMapPoiIcon(ctx, 'safehouse', sx, sy, 4.5);
+      });
+    }
 
-    if (this.heat > 0) {
-      for (let a = -4; a <= 4; a++) {
-        for (let b = -4; b <= 4; b++) {
-          const gi = Math.round(this.px / BLOCK_SIZE) + a;
-          const gj = Math.round(this.pz / BLOCK_SIZE) + b;
-          if (hash2d(gi * 41 + gj * 19 + 7) < 0.14) {
-            dot(gi * BLOCK_SIZE, gj * BLOCK_SIZE, '#6fd16f', 3);
-          }
+    // 5. Repair stations within radar (plus rim-pin nearest if car integrity < 55%)
+    let nearestRepair: { x: number; z: number } | null = null;
+    let nearestRepDist = 1e9;
+    for (const bay of getDeterministicRepairBays()) {
+      const d = Math.hypot(bay.x - this.px, bay.z - this.pz);
+      if (d < nearestRepDist) {
+        nearestRepDist = d;
+        nearestRepair = bay;
+      }
+      if (d <= viewRangeM + 20) {
+        const lp = toLocal(bay.x, bay.z);
+        drawMapPoiIcon(ctx, 'repair', lp.x, lp.y, 3.6);
+      }
+    }
+    if (this.hp < 55 && nearestRepair && nearestRepDist > viewRangeM && !this.race) {
+      drawPinIcon(nearestRepair.x, nearestRepair.z, true, (sx, sy) => {
+        drawMapPoiIcon(ctx, 'repair', sx, sy, 3.8);
+      });
+    }
+
+    // 6. Pursuit Features: Hiding Spots, Breakers, Roadblocks, Flashing Cops w/ Facing
+    if (this.heat > 0 || this.cdActive) {
+      let nearestHide: { x: number; z: number } | null = null;
+      let nearestHideDist = 1e9;
+      for (const hs of getDeterministicHidingSpots()) {
+        const d = Math.hypot(hs.x - this.px, hs.z - this.pz);
+        if (d < nearestHideDist) {
+          nearestHideDist = d;
+          nearestHide = hs;
+        }
+        if (d <= viewRangeM + 30) {
+          const lp = toLocal(hs.x, hs.z);
+          drawMapPoiIcon(ctx, 'hiding', lp.x, lp.y, 4.0);
         }
       }
+      if (this.cdActive && nearestHide && nearestHideDist > viewRangeM) {
+        drawPinIcon(nearestHide.x, nearestHide.z, true, (sx, sy) => {
+          drawMapPoiIcon(ctx, 'hiding', sx, sy, 4.0);
+        });
+      }
+
       for (const brk of this.breakers.values()) {
-        if (!brk.dn) dot(brk.x, brk.z, '#ff9a3c', 4);
+        if (brk.dn) continue;
+        drawPinIcon(brk.x, brk.z, false, (sx, sy) => {
+          ctx.fillStyle = '#ff9a3c';
+          ctx.beginPath();
+          ctx.arc(sx, sy, 3.2, 0, Math.PI * 2);
+          ctx.fill();
+        });
       }
-    }
 
-    for (let a = -4; a <= 4; a++) {
-      for (let b = -4; b <= 4; b++) {
-        const gi = Math.round(this.px / BLOCK_SIZE) + a;
-        const gj = Math.round(this.pz / BLOCK_SIZE) + b;
-        if (isSpeedCameraCell(gi, gj)) dot(gi * BLOCK_SIZE, gj * BLOCK_SIZE, '#ffe066', 2);
-      }
-    }
-
-    if (!this.race && this.gpsTarget) {
-      ctx.save();
-      ctx.setLineDash([4, 4]);
-      ctx.strokeStyle = this.gpsTarget.kind === 'finale' ? '#d4af37' : '#7fe6ff';
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.moveTo(size / 2, size / 2);
-      ctx.lineTo(
-        Math.max(4, Math.min(size - 4, size / 2 + (this.gpsTarget.x - this.px) * scale)),
-        Math.max(4, Math.min(size - 4, size / 2 - (this.gpsTarget.z - this.pz) * scale)),
-      );
-      ctx.stroke();
-      ctx.restore();
-      dot(this.gpsTarget.x, this.gpsTarget.z, this.gpsTarget.kind === 'finale' ? '#d4af37' : '#7fe6ff', 5);
-    }
-
-    if (this.race) {
-      ctx.strokeStyle = '#ffd08a';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(size / 2, size / 2);
-      for (let q = this.race.i; q < this.race.W.length; q++) {
-        ctx.lineTo(
-          size / 2 + (this.race.W[q][0] - this.px) * scale,
-          size / 2 - (this.race.W[q][1] - this.pz) * scale,
-        );
-      }
-      ctx.stroke();
-      for (const v of this.race.R) {
-        if (!v.out) dot(v.x, v.z, '#ff5ad1', 3);
-      }
-    } else if (this.goal && !this.gpsTarget) {
-      dot(this.goal.x, this.goal.z, '#ffd08a', 4);
-    }
-
-    if (this.debugOpen && this.debugShowAi) {
-      for (let i = 0; i < this.beliefDebugNodeCount; i++) {
-        const bn = this.beliefDebugNodes[i];
-        const bx = size / 2 + (bn.x - this.px) * scale;
-        const bz = size / 2 - (bn.z - this.pz) * scale;
-        if (bx < -20 || bx > size + 20 || bz < -20 || bz > size + 20) continue;
-        ctx.fillStyle = `rgba(255, 86, 40, ${(bn.score * 0.52).toFixed(2)})`;
-        ctx.beginPath();
-        ctx.arc(bx, bz, Math.max(4, 12 * bn.score), 0, Math.PI * 2);
-        ctx.fill();
+      // Active Roadblock Barricades
+      for (const o of this.obstacles) {
+        const lp = toLocal(o.x, o.z);
+        if (lp.distPx > radius + 10) continue;
+        ctx.save();
+        ctx.translate(lp.x, lp.y);
+        const obsAng = o.r === 0 ? 0 : Math.PI * 0.5;
+        ctx.rotate(this.h - obsAng);
+        ctx.fillStyle = o.k === 'r' ? '#3882ff' : '#ff2a3d';
+        ctx.strokeStyle = '#ffd08a';
+        ctx.lineWidth = 1;
+        ctx.fillRect(-4, -2, 8, 4);
+        ctx.strokeRect(-4, -2, 8, 4);
+        ctx.restore();
       }
       if (this.pendingRoadblock) {
-        const pxR = size / 2 + (this.pendingRoadblock.plan.x - this.px) * scale;
-        const pzR = size / 2 - (this.pendingRoadblock.plan.z - this.pz) * scale;
-        ctx.strokeStyle = '#ff9d3b';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(pxR - 5, pzR - 5, 10, 10);
+        drawPinIcon(
+          this.pendingRoadblock.plan.x,
+          this.pendingRoadblock.plan.z,
+          true,
+          (sx, sy) => {
+            ctx.strokeStyle = '#ff9d3b';
+            ctx.lineWidth = 1.6;
+            ctx.strokeRect(sx - 4, sy - 4, 8, 8);
+          },
+        );
       }
-      ctx.save();
-      ctx.setLineDash([2, 3]);
-      ctx.strokeStyle = 'rgba(127, 230, 255, 0.72)';
-      ctx.lineWidth = 1.4;
-      for (const c of this.cops) {
-        const cx = size / 2 + (c.x - this.px) * scale;
-        const cz = size / 2 - (c.z - this.pz) * scale;
-        const tx = size / 2 + (c.searchTargetX - this.px) * scale;
-        const tz = size / 2 - (c.searchTargetZ - this.pz) * scale;
-        ctx.beginPath();
-        ctx.moveTo(cx, cz);
-        ctx.lineTo(tx, tz);
-        ctx.stroke();
-      }
-      const activeCivLim = this.getActiveTrafficLimit();
-      for (let i = 0; i < activeCivLim; i++) {
-        const c = this.traffic[i];
-        const col =
-          c.evadeT > 0 || c.wrongWayCd > 0
-            ? '#ff4b2b'
-            : c.isYielding
-              ? '#a8f0ff'
-              : c.turnInd !== 0 || c.turnActive || c.uturnActive
-                ? '#ffb01c'
-                : c.overtakeT > 0
-                  ? '#7aff7a'
-                  : 'rgba(190, 200, 220, 0.65)';
-        dot(c.x, c.z, col, c.turnInd !== 0 || c.evadeT > 0 ? 2.6 : 2);
-      }
-      ctx.restore();
     }
 
+    // 7. Street Racer Duel / Encounter
     if (this.streetRacer) {
       const sr = this.streetRacer;
       if (
         (sr.duel.phase === 'countdown' || sr.duel.phase === 'racing') &&
         sr.duel.wps.length > 0
       ) {
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        for (let q = sr.duel.playerWpIdx; q < sr.duel.wps.length; q++) {
+          const lp = toLocal(sr.duel.wps[q][0], sr.duel.wps[q][1]);
+          ctx.lineTo(lp.x, lp.y);
+        }
         ctx.strokeStyle = '#7fe6ff';
         ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(size / 2, size / 2);
-        for (let q = sr.duel.playerWpIdx; q < sr.duel.wps.length; q++) {
-          ctx.lineTo(size / 2 + (sr.duel.wps[q][0] - this.px) * scale, size / 2 - (sr.duel.wps[q][1] - this.pz) * scale);
-        }
         ctx.stroke();
       }
-      dot(sr.x, sr.z, '#7fe6ff', 4.5);
+      drawPinIcon(sr.x, sr.z, true, (sx, sy) => {
+        drawMapPoiIcon(ctx, 'rival', sx, sy, 4.6);
+      });
     }
 
+    // 8. Debug AI overlay (if F4 Show AI Minimap enabled)
+    if (this.debugOpen && this.debugShowAi) {
+      for (let i = 0; i < this.beliefDebugNodeCount; i++) {
+        const bn = this.beliefDebugNodes[i];
+        const lp = toLocal(bn.x, bn.z);
+        if (lp.distPx > radius + 12) continue;
+        ctx.fillStyle = `rgba(255, 86, 40, ${(bn.score * 0.5).toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(lp.x, lp.y, Math.max(3, 10 * bn.score), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 9. Police Units — Flashing Blips with Facing Direction Chevrons (pinned on rim if approaching from afar)
+    const flashIdx = ((this.time * 7) | 0) % 2;
     for (const c of this.cops) {
-      dot(c.x, c.z, ((this.time * 6) | 0) % 2 ? '#ff2a3d' : '#2a6bff', 3);
+      const copColor = this.save.reduceFlashing
+        ? '#ff3b5c'
+        : flashIdx === 0
+          ? '#ff2a3d'
+          : '#3882ff';
+      const lp = toLocal(c.x, c.z);
+      const pinned = lp.distPx > rimPinR ? pinToMinimapRim(lp.x, lp.y, cx, cy, rimPinR) : null;
+      const px = pinned ? pinned.x : lp.x;
+      const py = pinned ? pinned.y : lp.y;
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(this.h - c.h);
+      ctx.fillStyle = copColor;
+      ctx.strokeStyle = '#090b10';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(0, -5.2);
+      ctx.lineTo(4.0, 4.2);
+      ctx.lineTo(0, 2.0);
+      ctx.lineTo(-4.0, 4.2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
     }
 
-    ctx.save();
-    ctx.translate(size / 2, size / 2);
-    ctx.rotate(this.h);
-    ctx.fillStyle = '#ffffff';
+    ctx.restore(); // end circular map clip
+
+    // 10. Outer Crisp Circular Radar Bezel + Pursuit Cooldown/Search Arc
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+    ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.moveTo(0, -7);
-    ctx.lineTo(5, 6);
-    ctx.lineTo(-5, 6);
-    ctx.closePath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.stroke();
+
+    if (this.heat > 0) {
+      if (this.cdActive) {
+        const ratio = Math.max(0.03, Math.min(1, 1 - this.cdTimer / Math.max(1, this.cdTotal)));
+        const hiddenNow = isHidingSpot(this.px, this.pz) || isInsideTunnel(this.px, this.pz, this.pLevel);
+        ctx.strokeStyle = hiddenNow ? '#6fd16f' : '#7fe6ff';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(cx, cy, radius, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
+        ctx.stroke();
+      } else {
+        const pursuitCol = this.save.reduceFlashing
+          ? '#ff4d6d'
+          : flashIdx === 0
+            ? '#ff2a3d'
+            : '#3882ff';
+        ctx.strokeStyle = pursuitCol;
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    // 11. North ("N") Indicator orbiting smoothly on rim
+    const nPos = computeMinimapNorthPos(this.h, cx, cy, radius - 4);
+    ctx.save();
+    ctx.fillStyle = '#090b10';
+    ctx.strokeStyle = '#ff7a1a';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(nPos.x, nPos.y, 7, 0, Math.PI * 2);
     ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 8.5px "Chakra Petch", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('N', nPos.x, nPos.y + 0.5);
     ctx.restore();
+
+    // 12. Player Center Heading Arrow (always forward-up in Heading-Up mode)
+    drawPlayerHeadingArrow(ctx, cx, cy, 0, 7.2);
   }
 
   private scheduleNextFrame(): void {
@@ -6134,6 +8080,22 @@ export class RedlineEngine {
 
   private tick = (ts: number): void => {
     if (this.disposed) return;
+    this.fpsFrames++;
+    if (this.fpsWindowStartMs === 0) {
+      this.fpsWindowStartMs = ts;
+    } else {
+      const elapsedMs = ts - this.fpsWindowStartMs;
+      if (elapsedMs >= 500) {
+        this.measuredFps = Math.round(((this.fpsFrames * 1000) / elapsedMs) * 10) / 10;
+        this.fpsFrames = 0;
+        this.fpsWindowStartMs = ts;
+      }
+    }
+    const rawFrameMs = this.lastTs > 0 ? Math.min(5000, Math.max(0.1, ts - this.lastTs)) : 16.7;
+    this.measuredFrameTimeMs =
+      this.measuredFrameTimeMs === 0
+        ? rawFrameMs
+        : this.measuredFrameTimeMs * 0.85 + rawFrameMs * 0.15;
     const rawDt = Math.min(0.05, Math.max(0, (ts - (this.lastTs || ts)) / 1000));
     this.lastTs = ts;
 
@@ -6201,7 +8163,7 @@ export class RedlineEngine {
 
     const inTun = isInsideTunnel(this.px, this.pz, this.pLevel);
     const garageRevHeld =
-      this.screen === 'garage' && !!(this.keys.w || this.keys.arrowup || this.touchGas);
+      this.screen === 'garage' && !!(this.isActionHeld('throttle') || this.touchGas);
     if (this.screen === 'garage') {
       this.audio.setGarageRev(garageRevHeld, rawDt);
     }
@@ -6411,9 +8373,21 @@ export class RedlineEngine {
       rpmRatio: this.currentRpmRatio,
       drafting: this.drafting,
       driftScore: this.driftScore,
+      driftChain: this.driftChain,
+      driftEventScore: this.race?.ty === 'drift' ? this.race.driftBankedScore + this.driftScore : 0,
+      driftInSection: this.race?.ty === 'drift' ? Boolean(this.race.driftSections[this.race.i]) : false,
+      driftGoldTarget: this.race?.ty === 'drift' ? this.race.driftTargets.gold : 0,
+      driftSilverTarget: this.race?.ty === 'drift' ? this.race.driftTargets.silver : 0,
+      driftBronzeTarget: this.race?.ty === 'drift' ? this.race.driftTargets.bronze : 0,
+      tireBlown: this.tireBlown,
       dragGear: this.dragGear,
       dragRpmRatio,
       dragShiftBoost: this.shiftBoost > 0,
+      dragLane: this.dragLane,
+      dragRedlineRatio:
+        this.race?.ty === 'drag'
+          ? Math.min(1, this.dragRedlineTime / DRAG_BLOWUP_LIMIT_SEC)
+          : 0,
       laps: this.laps,
       difficulty: this.difficulty,
       catchUp: this.catchUp,
@@ -6422,11 +8396,25 @@ export class RedlineEngine {
       music: this.audio.getMusicStatus(),
       myMusic: this.audio.getMyMusicSnapshot(),
       gpsTarget: gpsSnap,
+      gpsRoutePoints: this.gpsRoutePoints,
+      gpsRouteDistM: this.gpsRouteDistM,
+      activeRaceMap: this.race
+        ? {
+            waypoints: this.race.W,
+            currentIdx: this.race.i,
+            lap: this.race.n + 1,
+            totalLaps: this.race.laps,
+          }
+        : null,
+      racerPos: this.streetRacer
+        ? { x: Math.round(this.streetRacer.x), z: Math.round(this.streetRacer.z), name: this.streetRacer.name }
+        : null,
       nearbyPlace: this.nearbyPlace,
       nearbyLandmark: getLandmarkAt(this.px, this.pz),
-      gaugeStyle: this.save.visuals?.gaugeStyle ?? 0,
+      gaugeStyle: getCarBuild(this.save).visuals.gaugeStyle,
       playerX: Math.round(this.px),
       playerZ: Math.round(this.pz),
+      playerHeading: this.h,
       gamepad: this.gpStatus,
       markerPicker: this.markerPicker
         ? {
@@ -6464,6 +8452,28 @@ export class RedlineEngine {
         !this.race &&
         this.heat === 0 &&
         this.time - this.lastHudInputSec > 3.0,
+      cameraView: this.settings.cameraView,
+      cameraLabel: CAMERA_VIEW_LABELS[this.settings.cameraView],
+      lookingBack: this.lookBackHeld,
+      mirrorVisible: this.mirrorVisible,
+      mirrorRect: this.mirrorVisible ? { ...this.mirrorRect } : null,
+      transmission: this.settings.transmission,
+      shiftHint: this.shiftHint,
+      revLimiterActive: this.revLimiterActive,
+      photoMode:
+        this.screen === 'photomode'
+          ? {
+              fov: Math.round(this.photoFov),
+              clockHour: this.photoClockHour,
+              clockLabel: this.dayNight.clockLabel,
+              filterPreset: this.photoFilterPreset,
+              vignette: this.photoVignette,
+              saturation: this.photoSaturation,
+              contrast: this.photoContrast,
+              warmth: this.photoWarmth,
+              lastSavedFilename: this.photoLastSaved,
+            }
+          : null,
       racerEncounter: this.streetRacer
         ? {
             active: true,
@@ -6489,6 +8499,7 @@ export class RedlineEngine {
           }
         : null,
       debug: this.buildDebugTelemetry(),
+      settings: { ...this.settings },
       save: this.save,
     });
   }
@@ -6545,7 +8556,8 @@ export class RedlineEngine {
     if (this.debugOpen) {
       for (let i = 0; i < activeTrafficLimit; i++) {
         const c = this.traffic[i];
-        if (c.m.visible) {
+        const ud = c.m.userData as CarMeshUserData;
+        if (c.m.visible || (ud.currentLod !== undefined && ud.currentLod >= 0)) {
           const spec = CIVILIAN_SPECS[c.civIdx];
           if (spec) aliveModelSet.add(spec.label);
         }
@@ -6555,7 +8567,7 @@ export class RedlineEngine {
         if (c.honkT > 0) civHonking++;
         if (c.overtakeT > 0) civOvertaking++;
       }
-      if (this.patrolCops.some((pc) => pc.m.visible)) {
+      if (this.patrolCops.some((pc) => pc.m.visible || (pc.m.userData as CarMeshUserData).currentLod === 2)) {
         aliveModelSet.add(COP_VARIANT_SPECS.civic.label);
       }
       if (this.streetRacer) aliveModelSet.add(this.streetRacer.carName);
@@ -6574,6 +8586,16 @@ export class RedlineEngine {
 
     return {
       open: this.debugOpen,
+      fps: this.measuredFps,
+      frameTimeMs: Math.round(this.measuredFrameTimeMs * 100) / 100,
+      renderTimeMs: Math.round(this.measuredRenderTimeMs * 100) / 100,
+      postFxEnabled: this.postFx ? this.postFx.isActive() : false,
+      activeAaMode: this.postFx ? this.postFx.getResolvedAaMode() : 'none',
+      renderScale: this.settings.renderScale,
+      shadowMapSize: this.activeShadowMapSize,
+      exposure: this.settings.exposure,
+      assetsLoaded: this.loadedAssetIds,
+      assetsFailed: this.failedAssetIds,
       timeScaleClock: this.debugTimeScaleClock,
       showAiDebug: this.debugShowAi,
       showLampAudit: this.debugShowLampAudit,
@@ -6583,6 +8605,56 @@ export class RedlineEngine {
       activeVehicleTris: this.activeVehicleTris,
       selectedSoundTest: this.debugSoundTest,
       garagePreviewBody: this.debugGarageBody,
+      carSheet:
+        this.screen === 'garage'
+          ? ((): CarSheetDebugState => {
+              const entry = this.carSheetActive
+                ? (CAR_SHEET_ENTRIES[this.carSheetIndex] ?? CAR_SHEET_ENTRIES[0])
+                : (CAR_SHEET_ENTRIES[this.save.sel] ?? CAR_SHEET_ENTRIES[0]);
+              const spec =
+                playerUd.shapeSpec ??
+                resolveCarShapeSpec(entry.carId, entry.silhouette, entry.copVariant, entry.bodyScale);
+              const mb = playerUd.measuredBounds;
+              return {
+                active: this.carSheetActive,
+                index: this.carSheetActive ? this.carSheetIndex : this.save.sel,
+                total: CAR_SHEET_ENTRIES.length,
+                carId: entry.carId,
+                label: entry.label,
+                category: entry.category,
+                silhouette: entry.silhouette,
+                camPreset: this.carSheetCamPreset,
+                table: {
+                  length: spec.dim.length,
+                  width: spec.dim.width,
+                  height: spec.dim.height,
+                  wheelbase: spec.dim.wheelbase,
+                  frontOverhang: spec.dim.frontOverhang,
+                  rearOverhang: spec.dim.rearOverhang,
+                  track: spec.dim.track,
+                  rideHeight: spec.dim.rideHeight,
+                  wheelRadius: spec.dim.wheelRadius,
+                  rimRadius: spec.dim.rimRadius,
+                  tireWidth: spec.dim.tireWidth,
+                  tireProfilePct: spec.dim.tireProfilePct,
+                },
+                measured: mb
+                  ? {
+                      length: mb.length,
+                      width: mb.width,
+                      height: mb.height,
+                      lengthDeltaPct:
+                        (Math.abs(mb.length - spec.dim.length) / Math.max(0.1, spec.dim.length)) * 100,
+                      widthDeltaPct:
+                        (Math.abs(mb.width - spec.dim.width) / Math.max(0.1, spec.dim.width)) * 100,
+                      heightDeltaPct:
+                        (Math.abs(mb.height - spec.dim.height) / Math.max(0.1, spec.dim.height)) * 100,
+                      maxDeltaPct: mb.maxDeltaPct,
+                    }
+                  : null,
+              };
+            })()
+          : null,
       proof: {
         clockHour: Math.round(this.dayNight.clockHour * 100) / 100,
         nightFactor: Math.round(this.dayNight.nightFactor * 100) / 100,
@@ -6634,8 +8706,16 @@ export class RedlineEngine {
         worldRenderTris: Math.max(0, this.lastRenderTris - this.lastVehicleRenderTris),
         vehicleRenderCalls: this.lastVehicleRenderCalls,
         vehicleRenderTris: this.lastVehicleRenderTris,
+        vehLod0AvgCalls: Math.round(this.lastVehLod0Avg * 10) / 10,
+        vehLod1AvgCalls: Math.round(this.lastVehLod1Avg * 10) / 10,
+        vehLod2AvgCalls: Math.round(this.lastVehLod2Avg * 100) / 100,
+        vehLod0Count: this.lastVehLod0Count,
+        vehLod1Count: this.lastVehLod1Count,
+        vehLod2Count: this.lastVehLod2Count,
         curbSidewalkCalls: this.cityWorld.getCurbSidewalkStats().calls,
         curbSidewalkTris: this.cityWorld.getCurbSidewalkStats().tris,
+        streetPropsCalls: this.cityWorld.getStreetPropsStats().calls,
+        streetPropsTris: this.cityWorld.getStreetPropsStats().tris,
         musicSummary: (() => {
           const mm = this.audio.getMyMusicSnapshot();
           const m = this.audio.getMusicStatus();
@@ -6660,6 +8740,7 @@ export class RedlineEngine {
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.unbindEvents();
+    this.distantVehicles.dispose();
     this.cityWorld.dispose();
     this.ground.geometry.dispose();
     this.groundMats.standardMat.map?.dispose();
@@ -6668,6 +8749,9 @@ export class RedlineEngine {
     this.groundMats.standardMat.dispose();
     this.groundMats.lowMat.dispose();
     this.audio.dispose();
+    this.cockpitRig.dispose();
+    this.postFx.dispose();
+    this.assetPipeline.dispose();
     if (this.envRenderTarget) this.envRenderTarget.dispose();
     this.pmrem.dispose();
     this.renderer.dispose();

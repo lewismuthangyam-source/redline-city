@@ -11,7 +11,10 @@ import type {
   LandmarkSpec,
   MusicTrackSpec,
   NamedRouteSpec,
+  PaintFinish,
+  PhotoFilterPreset,
   PrologueScene,
+  RimSizeInches,
   RoadLevel,
   WheelStyle,
   WorldPlace,
@@ -58,6 +61,7 @@ export const TUNING = {
     day: 185,
     night: 105,
     headlightsMult: 1.45,
+    // TODO(Phase 3): wire rainMult once weather system is implemented.
     rainMult: 0.78,
   },
   lampSpacingM: 70,
@@ -77,11 +81,13 @@ export const TUNING = {
       low: { stations: 48, radial: 28, canopyStations: 28, canopyRadial: 20 },
       medium: { stations: 56, radial: 68, canopyStations: 36, canopyRadial: 44 },
       high: { stations: 64, radial: 114, canopyStations: 44, canopyRadial: 72 },
+      ultra: { stations: 64, radial: 114, canopyStations: 44, canopyRadial: 72 },
     },
     fleet: {
       low: { stations: 48, radial: 10, canopyStations: 20, canopyRadial: 6 },
       medium: { stations: 48, radial: 24, canopyStations: 28, canopyRadial: 16 },
       high: { stations: 56, radial: 38, canopyStations: 32, canopyRadial: 24 },
+      ultra: { stations: 56, radial: 38, canopyStations: 32, canopyRadial: 24 },
     },
   },
 } as const;
@@ -414,6 +420,118 @@ export const PAINT_SWATCHES = [
   0xff5ad1,
   0x2fd1c4,
 ] as const;
+
+export const QUICK_PAINT_SWATCHES: ReadonlyArray<{ name: string; hex: number }> = [
+  { name: 'Crimson', hex: 0xd8322a },
+  { name: 'Cobalt', hex: 0x2c5bd6 },
+  { name: 'Valken Orange', hex: 0xff7a1a },
+  { name: 'Emerald', hex: 0x1fa86b },
+  { name: 'Pearl White', hex: 0xf2f4f8 },
+  { name: 'Obsidian', hex: 0x15161c },
+] as const;
+
+export interface PaintFinishSpec {
+  id: PaintFinish;
+  label: string;
+  metalness: number;
+  roughness: number;
+  clearcoat: number;
+  clearcoatRoughness: number;
+  iridescence: number;
+  iridescenceIOR: number;
+  iridescenceThicknessRange: [number, number];
+  envMapIntensity: number;
+}
+
+export const PAINT_FINISH_SPECS: Record<PaintFinish, PaintFinishSpec> = {
+  gloss: {
+    id: 'gloss',
+    label: 'Gloss',
+    metalness: 0.24,
+    roughness: 0.22,
+    clearcoat: 0.92,
+    clearcoatRoughness: 0.12,
+    iridescence: 0.0,
+    iridescenceIOR: 1.3,
+    iridescenceThicknessRange: [100, 400],
+    envMapIntensity: 1.0,
+  },
+  matte: {
+    id: 'matte',
+    label: 'Matte',
+    metalness: 0.06,
+    roughness: 0.84,
+    clearcoat: 0.0,
+    clearcoatRoughness: 0.9,
+    iridescence: 0.0,
+    iridescenceIOR: 1.3,
+    iridescenceThicknessRange: [100, 400],
+    envMapIntensity: 0.55,
+  },
+  metallic: {
+    id: 'metallic',
+    label: 'Metallic',
+    metalness: 0.82,
+    roughness: 0.28,
+    clearcoat: 0.65,
+    clearcoatRoughness: 0.18,
+    iridescence: 0.0,
+    iridescenceIOR: 1.3,
+    iridescenceThicknessRange: [100, 400],
+    envMapIntensity: 1.25,
+  },
+  pearlescent: {
+    id: 'pearlescent',
+    label: 'Pearlescent',
+    metalness: 0.45,
+    roughness: 0.2,
+    clearcoat: 0.95,
+    clearcoatRoughness: 0.1,
+    iridescence: 0.95,
+    iridescenceIOR: 1.48,
+    iridescenceThicknessRange: [180, 520],
+    envMapIntensity: 1.25,
+  },
+  chrome: {
+    id: 'chrome',
+    label: 'Chrome',
+    metalness: 0.98,
+    roughness: 0.07,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.05,
+    iridescence: 0.0,
+    iridescenceIOR: 1.3,
+    iridescenceThicknessRange: [100, 400],
+    envMapIntensity: 1.6,
+  },
+};
+
+export const PAINT_FINISH_ORDER: readonly PaintFinish[] = [
+  'gloss',
+  'matte',
+  'metallic',
+  'pearlescent',
+  'chrome',
+] as const;
+
+export const RIM_SIZE_OPTIONS: readonly RimSizeInches[] = [17, 18, 19, 20] as const;
+
+export interface PhotoFilterSpec {
+  id: PhotoFilterPreset;
+  label: string;
+  saturation: number;
+  contrast: number;
+  warmth: number;
+  vignette: number;
+}
+
+export const PHOTO_FILTER_PRESETS: Record<PhotoFilterPreset, PhotoFilterSpec> = {
+  none: { id: 'none', label: 'Natural', saturation: 1.0, contrast: 1.0, warmth: 0, vignette: 0.2 },
+  noir: { id: 'noir', label: 'Noir', saturation: 0.1, contrast: 1.32, warmth: -0.1, vignette: 0.55 },
+  sunset: { id: 'sunset', label: 'Golden Hour', saturation: 1.24, contrast: 1.08, warmth: 0.45, vignette: 0.35 },
+  cyber: { id: 'cyber', label: 'Cyber', saturation: 1.38, contrast: 1.2, warmth: -0.45, vignette: 0.4 },
+  vintage: { id: 'vintage', label: '35mm Film', saturation: 0.85, contrast: 1.12, warmth: 0.3, vignette: 0.48 },
+};
 
 export const UNDERGLOW_SWATCHES = [
   0x000000,
@@ -857,15 +975,15 @@ export const NAMED_ROUTES: NamedRouteSpec[] = [
     id: 'route-rustwater-steel',
     name: 'Rustwater Steel Loop',
     category: 'circuit',
-    lengthKm: 6.4,
+    lengthKm: 6.2,
     laps: 2,
     boroughLabel: 'Rustwater Docks',
     desc: 'Heavy industrial freight loop linking Dockside Pier, Foundry Works, and Harbor Ramp.',
     waypoints: [
       [0, 0, 0],
-      [-560, 0, 0],
-      [-560, -700, 0],
-      [0, -700, 0],
+      [-980, 0, 0],
+      [-980, -560, 0],
+      [0, -560, 0],
       [0, 0, 0],
     ],
   },
@@ -873,12 +991,12 @@ export const NAMED_ROUTES: NamedRouteSpec[] = [
     id: 'route-airport-runway',
     name: 'Airport Tarmac Dash',
     category: 'sprint',
-    lengthKm: 8.9,
+    lengthKm: 8.6,
     laps: 1,
     boroughLabel: 'Rustwater Airport',
     desc: 'High-speed terminal runway sprint ending at the South Skyway On-Ramp.',
     waypoints: [
-      [-1820, -840, 0],
+      [-1820, -560, 0],
       [-1820, -280, 0],
       [-1400, 0, 0],
       [-700, 280, 0],
@@ -991,6 +1109,50 @@ export const NAMED_ROUTES: NamedRouteSpec[] = [
       [-140, 980, 0],
     ],
   },
+  {
+    id: 'route-rustwater-drift',
+    name: 'Rustwater Dockside Drift',
+    category: 'drift',
+    lengthKm: 6.0,
+    laps: 1,
+    boroughLabel: 'Rustwater Docks',
+    desc: 'Tight container-yard switchbacks with marked 2x drift sections along the piers.',
+    waypoints: [
+      [-140, -560, 0],
+      [-560, -560, 0],
+      [-560, 0, 0],
+      [-1260, 0, 0],
+      [-1260, -420, 0],
+      [-1680, -420, 0],
+      [-1680, 420, 0],
+      [-980, 420, 0],
+      [-980, 840, 0],
+      [-280, 840, 0],
+      [-280, 280, 0],
+      [0, 280, 0],
+    ],
+  },
+  {
+    id: 'route-stadium-drift',
+    name: 'Mid-Town Stadium Drift',
+    category: 'drift',
+    lengthKm: 7.4,
+    laps: 1,
+    boroughLabel: 'Mid-Town Grid',
+    desc: 'Floodlit Stadium hairpins and sweeping S-bends built for high-angle drift chains.',
+    waypoints: [
+      [700, -140, 0],
+      [1400, -140, 0],
+      [1400, -560, 0],
+      [980, -560, 0],
+      [980, 140, 0],
+      [1540, 140, 0],
+      [1540, 700, 0],
+      [840, 700, 0],
+      [840, 280, 0],
+      [420, 280, 0],
+    ],
+  },
 ];
 
 export const POLICE_RADIO_LINES = [
@@ -1013,7 +1175,7 @@ const CHALLENGE_PREFIXES = [
   'Switchback',
 ] as const;
 
-const CHALLENGE_MODES: EventType[] = ['sprint', 'circuit', 'knockout', 'drag', 'speedtrap', 'tollbooth'];
+const CHALLENGE_MODES: EventType[] = ['sprint', 'circuit', 'knockout', 'drag', 'speedtrap', 'tollbooth', 'drift'];
 
 export const CHALLENGES: ChallengeEvent[] = Array.from({ length: 64 }, (_, idx) => {
   const num = idx + 1;
@@ -1032,9 +1194,11 @@ export const CHALLENGES: ChallengeEvent[] = Array.from({ length: 64 }, (_, idx) 
           ? 'Time Trial'
           : cat === 'drag'
             ? 'Strip Heat'
-            : cat === 'circuit'
-              ? 'Loop'
-              : 'Dash';
+            : cat === 'drift'
+              ? 'Drift Run'
+              : cat === 'circuit'
+                ? 'Loop'
+                : 'Dash';
   return {
     id: num,
     title: `#${String(num).padStart(2, '0')} ${prefix} ${catTitle}`,
@@ -1056,6 +1220,7 @@ export const EVENT_LABELS: Record<EventType, string> = {
   drag: 'Drag',
   speedtrap: 'Speedtrap',
   tollbooth: 'Tollbooth',
+  drift: 'Drift',
 };
 
 export const EVENT_DESCRIPTIONS: Record<EventType, string> = {
@@ -1063,8 +1228,9 @@ export const EVENT_DESCRIPTIONS: Record<EventType, string> = {
   circuit: 'Closed loop circuit with selectable lap count.',
   knockout: 'Last-place racer is eliminated at the end of every lap.',
   drag: 'Manual 6-speed strip race: E shifts up, F shifts down near redline.',
-  speedtrap: 'Highest average speed across radar cameras wins.',
-  tollbooth: 'Solo time trial against the clock. Checkpoints add +7s.',
+  speedtrap: 'Highest cumulative speed recorded across radar cameras against rivals wins.',
+  tollbooth: 'Checkpoint-to-checkpoint race against rivals before the clock expires (+7s per gate).',
+  drift: 'Chain slides through marked drift sections without hitting walls. Medal thresholds decide the win.',
 };
 
 export const GEAR_SPEEDS = [1, 24, 42, 60, 80, 102, 128] as const;

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { TUNING } from './constants';
+import type { CarProfileOverride, CarShapeSpec } from './carDimensions';
 import type { CarSilhouette, QualityPreset } from './types';
 
 export type BodyTypeId =
@@ -40,6 +41,11 @@ export interface BodyTypeParamSpec {
   wheelZRear: number;
   wheelArchRadius: number;
   wheelArchHeight: number;
+  wheelCenterY?: number;
+  wheelArchTopY?: number;
+  unitLength?: number;
+  isMetricY?: boolean;
+  profile?: CarProfileOverride;
   hasCargoStep?: boolean;
   sections: readonly HullCrossSection[]; // 9-13 longitudinal keyframes
   canopy: readonly CanopySection[]; // greenhouse cross-sections
@@ -53,6 +59,11 @@ export interface LoftedHullPack {
   spec: BodyTypeParamSpec;
   roofY: number;
   cabinZ: number;
+  rawHalfWidth: number;
+  rawLength: number;
+  rawMinY: number;
+  rawMaxY: number;
+  canopyBounds: { minZ: number; maxZ: number; baseY: number; roofY: number; halfWidth: number };
   frontAnchor: { halfWidth: number; sillY: number; shoulderY: number; z: number };
   rearAnchor: { halfWidth: number; sillY: number; shoulderY: number; z: number };
   hullTris: number;
@@ -540,6 +551,33 @@ function evalWheelArchCurve(dz: number, radius: number): number {
   return circ * (0.28 + 0.72 * edgeFade);
 }
 
+function evalMetricArchLipY(
+  dzNorm: number,
+  archRadiusNorm: number,
+  unitLength: number,
+  wheelCenterY: number,
+  archTopY: number,
+  sillY: number,
+): { factor: number; lipY: number } {
+  const rArchM = Math.max(0.05, archTopY - wheelCenterY);
+  const dzM = dzNorm * unitLength;
+  const maxReachM = Math.max(rArchM * 1.08, archRadiusNorm * unitLength * 1.06);
+  if (dzM >= maxReachM) return { factor: 0, lipY: sillY };
+  const u = dzM / rArchM;
+  if (u <= 0.96) {
+    const circY = wheelCenterY + Math.sqrt(Math.max(0, rArchM * rArchM - dzM * dzM));
+    const lipY = Math.max(sillY, Math.min(archTopY, circY));
+    const span = Math.max(1e-4, archTopY - sillY);
+    return { factor: Math.max(0, Math.min(1, (lipY - sillY) / span)), lipY };
+  }
+  const edgeT = Math.min(1, Math.max(0, (dzM - rArchM * 0.96) / Math.max(1e-4, maxReachM - rArchM * 0.96)));
+  const fade = 1 - edgeT * edgeT * (3 - 2 * edgeT);
+  const rimAt96 = wheelCenterY + rArchM * Math.sqrt(Math.max(0, 1 - 0.96 * 0.96));
+  const lipY = sillY + Math.max(0, rimAt96 - sillY) * fade;
+  const span = Math.max(1e-4, archTopY - sillY);
+  return { factor: Math.max(0, Math.min(1, (lipY - sillY) / span)), lipY };
+}
+
 function buildLoftedBodyGeometry(
   spec: BodyTypeParamSpec,
   stations: number,
@@ -559,19 +597,48 @@ function buildLoftedBodyGeometry(
 
     const dzF = Math.abs(z - spec.wheelZFront);
     const dzR = Math.abs(z - spec.wheelZRear);
-    const archFactor = Math.max(
-      evalWheelArchCurve(dzF, spec.wheelArchRadius),
-      evalWheelArchCurve(dzR, spec.wheelArchRadius),
-    );
+    const midY = (sec.sillY + sec.shoulderY) * 0.50;
+    const rawArchTopY = spec.wheelArchTopY ?? (spec.rideHeight + spec.wheelArchHeight);
+    const archTopY = Math.min(sec.shoulderY - 0.032, rawArchTopY);
+
+    let archFactor: number;
+    let archLipY: number;
+    if (spec.wheelCenterY !== undefined && spec.unitLength) {
+      const fArch = evalMetricArchLipY(
+        dzF,
+        spec.wheelArchRadius,
+        spec.unitLength,
+        spec.wheelCenterY,
+        archTopY,
+        sec.sillY,
+      );
+      const rArch = evalMetricArchLipY(
+        dzR,
+        spec.wheelArchRadius,
+        spec.unitLength,
+        spec.wheelCenterY,
+        archTopY,
+        sec.sillY,
+      );
+      if (fArch.lipY >= rArch.lipY) {
+        archFactor = fArch.factor;
+        archLipY = fArch.lipY;
+      } else {
+        archFactor = rArch.factor;
+        archLipY = rArch.lipY;
+      }
+    } else {
+      archFactor = Math.max(
+        evalWheelArchCurve(dzF, spec.wheelArchRadius),
+        evalWheelArchCurve(dzR, spec.wheelArchRadius),
+      );
+      archLipY = sec.sillY + archFactor * Math.max(0, archTopY - sec.sillY);
+    }
 
     // Gentle fender flare swelling smoothly around each axle
     const flareF = Math.exp(-Math.pow(dzF / (spec.wheelArchRadius * 1.35), 2));
     const flareR = Math.exp(-Math.pow(dzR / (spec.wheelArchRadius * 1.35), 2));
     const flare = spec.fenderFlare * Math.max(flareF, flareR);
-
-    const midY = (sec.sillY + sec.shoulderY) * 0.50;
-    const archTopY = Math.min(sec.shoulderY - 0.05, spec.rideHeight + spec.wheelArchHeight);
-    const archLipY = sec.sillY + archFactor * Math.max(0, archTopY - sec.sillY);
 
     const exp = 2.0 + (1 - sec.roundness) * 3.6;
     const invExp = 2.0 / exp;
@@ -652,8 +719,9 @@ function buildLoftedBodyGeometry(
   // Rear & Front center cap vertices (chamfered closed shell, outward normals)
   const rearSec = spec.sections[0];
   const frontSec = spec.sections[spec.sections.length - 1];
+  const capOffset = spec.isMetricY ? 0.0005 : 0.004;
   const rearCenterIdx = verts.length / 3;
-  verts.push(0, (rearSec.sillY + rearSec.shoulderY) * 0.52, zMin - 0.004);
+  verts.push(0, (rearSec.sillY + rearSec.shoulderY) * 0.52, zMin - capOffset);
   uvs.push(0.5, 0.0);
   for (let r = 0; r < radial; r++) {
     const rNext = (r + 1) % radial;
@@ -662,7 +730,7 @@ function buildLoftedBodyGeometry(
 
   const frontRingOffset = stations * radial;
   const frontCenterIdx = verts.length / 3;
-  verts.push(0, (frontSec.sillY + frontSec.shoulderY) * 0.52, zMax + 0.004);
+  verts.push(0, (frontSec.sillY + frontSec.shoulderY) * 0.52, zMax + capOffset);
   uvs.push(0.5, 1.0);
   for (let r = 0; r < radial; r++) {
     const rNext = (r + 1) % radial;
@@ -675,6 +743,287 @@ function buildLoftedBodyGeometry(
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
+}
+
+function clampNum(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function smoothStep(edge0: number, edge1: number, x: number): number {
+  const t = clampNum((x - edge0) / Math.max(1e-5, edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Builds a per-car BodyTypeParamSpec combining real-world inspired metric
+ * dimensions with bespoke hood, greenhouse roofline, fender, splitter and
+ * bumper profile overrides on top of the base body-type template.
+ */
+export function buildCarHullSpec(bodyTypeRaw: string, shape: CarShapeSpec): BodyTypeParamSpec {
+  const bodyType = normalizeBodyType(bodyTypeRaw);
+  const base = BODY_TYPE_SPECS[bodyType] ?? BODY_TYPE_SPECS.coupe;
+  const { dim, profile } = shape;
+
+  const isBus = bodyType === 'bus';
+  const isTruck = bodyType === 'truck';
+  const isVan = bodyType === 'van';
+  const isPickup = bodyType === 'pickup';
+  const isUtilityCab = isBus || isTruck || isVan;
+
+  let baseMaxY = base.rideHeight + 0.8;
+  for (const s of base.sections) {
+    if (s.crownY > baseMaxY) baseMaxY = s.crownY;
+  }
+  for (const c of base.canopy) {
+    if (c.roofY > baseMaxY) baseMaxY = c.roofY;
+  }
+
+  const targetTopY = isBus ? dim.height - 0.06 : isTruck ? dim.height * 0.92 : dim.height;
+  const yScale = (targetTopY - dim.rideHeight) / Math.max(0.3, baseMaxY - base.rideHeight);
+  const mapY = (y: number): number => dim.rideHeight + (y - base.rideHeight) * yScale;
+
+  const archGap = profile.archGap ?? 0.05;
+  const wheelCenterY = dim.wheelRadius;
+  const wheelArchTopY = 2 * dim.wheelRadius + archGap;
+  const wheelZFront = clampNum(0.5 - dim.frontOverhang / Math.max(0.5, dim.length), 0.14, 0.43);
+  const wheelZRear = clampNum(-0.5 + dim.rearOverhang / Math.max(0.5, dim.length), -0.43, -0.14);
+  const wheelArchRadius = clampNum((dim.wheelRadius + archGap) / Math.max(0.5, dim.length), 0.055, 0.165);
+
+  const cowlZ = isUtilityCab
+    ? clampNum(0.5 - profile.hoodLength * 0.72, 0.20, 0.46)
+    : clampNum(0.5 - profile.hoodLength * 0.78, 0.16, 0.41);
+
+  const sections: HullCrossSection[] = base.sections.map((src) => {
+    const z = src.z;
+    let sillY = mapY(src.sillY);
+    if (Math.abs(z) <= 0.34) {
+      sillY = Math.max(dim.rideHeight, sillY);
+    }
+
+    let shoulderY = mapY(src.shoulderY);
+    let crownY = mapY(src.crownY);
+    let halfWidth = src.halfWidth;
+    let roundness = src.roundness;
+    let tumblehome = src.tumblehome;
+
+    // Shoulder beltline offset (strongest along cabin flanks, softens at extreme tips)
+    const tipFade = 1 - 0.55 * smoothStep(0.42, 0.5, Math.abs(z));
+    shoulderY += profile.shoulderHeight * tipFade;
+    crownY += profile.shoulderHeight * tipFade;
+
+    // Hood height & longitudinal hood length taper
+    if (!isUtilityCab && z >= cowlZ - 0.08) {
+      const hoodBlend = smoothStep(cowlZ - 0.08, cowlZ + 0.04, z) * (1 - 0.45 * smoothStep(0.44, 0.5, z));
+      shoulderY += profile.hoodHeight * hoodBlend;
+      crownY += profile.hoodHeight * 1.15 * hoodBlend;
+      // Shorter hoodLength drops hood earlier; longer hood carries beltline farther forward
+      const noseDropStart = Math.max(cowlZ + 0.04, 0.38 - (0.30 - profile.hoodLength) * 0.38);
+      if (z > noseDropStart) {
+        const dropW = smoothStep(noseDropStart, 0.5, z);
+        const noseDrop = profile.bumperShape === 'wedge' ? 0.065 : profile.bumperShape === 'blunt' ? 0.01 : 0.032;
+        shoulderY -= noseDrop * dropW;
+        crownY -= noseDrop * 0.9 * dropW;
+      }
+    }
+
+    // Rear deck tail kick / integrated ducktail spoiler
+    if (!isUtilityCab && !isPickup && profile.roofline !== 'hatch' && profile.roofline !== 'estate' && z <= -0.30) {
+      const tailW = smoothStep(-0.28, -0.46, z) * (1 - 0.25 * smoothStep(-0.485, -0.5, z));
+      shoulderY += profile.tailKick * 0.72 * tailW;
+      crownY += profile.tailKick * tailW;
+    }
+
+    // Bumper shape sculpting at front (z >= 0.38) & rear (z <= -0.40)
+    const frontW = smoothStep(0.36, 0.5, z);
+    const rearW = smoothStep(-0.38, -0.5, z);
+    if (profile.bumperShape === 'wedge') {
+      halfWidth *= 1 - 0.10 * frontW;
+      roundness += 0.10 * frontW + 0.05 * rearW;
+      shoulderY -= 0.055 * frontW;
+      crownY -= 0.05 * frontW;
+      tumblehome += 0.04 * frontW;
+    } else if (profile.bumperShape === 'blunt') {
+      halfWidth *= 1 + 0.055 * Math.max(frontW, rearW);
+      roundness -= 0.12 * Math.max(frontW, rearW);
+      shoulderY += 0.045 * frontW;
+      crownY += 0.04 * frontW;
+    } else if (profile.bumperShape === 'chiseled') {
+      roundness -= 0.07 * Math.max(frontW, rearW);
+      halfWidth *= 1 - 0.035 * frontW;
+    } else if (profile.bumperShape === 'tucked') {
+      halfWidth *= 1 - 0.06 * Math.max(frontW, rearW);
+      sillY += 0.032 * Math.max(frontW, rearW);
+      roundness += 0.06 * Math.max(frontW, rearW);
+    } else {
+      // rounded
+      roundness += 0.06 * Math.max(frontW, rearW);
+    }
+
+    // Front splitter / skidplate approach sculpt
+    if (z >= 0.42) {
+      const splitW = smoothStep(0.42, 0.5, z);
+      if (profile.frontSplitter === 'aggressive') {
+        sillY -= 0.025 * splitW;
+      } else if (profile.frontSplitter === 'skidplate') {
+        sillY += 0.042 * splitW;
+      } else if (profile.frontSplitter === 'lip') {
+        sillY -= 0.012 * splitW;
+      }
+    }
+
+    // Ensure enough fender sheet-metal above both wheel arches
+    const nearFrontAxle = Math.abs(z - wheelZFront) < wheelArchRadius * 1.32;
+    const nearRearAxle = Math.abs(z - wheelZRear) < wheelArchRadius * 1.32;
+    if (nearFrontAxle || nearRearAxle) {
+      const minFenderShoulder = wheelArchTopY + 0.042;
+      if (shoulderY < minFenderShoulder) {
+        const delta = minFenderShoulder - shoulderY;
+        shoulderY = minFenderShoulder;
+        crownY = Math.max(crownY + delta * 0.85, shoulderY + 0.012);
+      }
+    }
+
+    // Invariant safety clamps (never invert sill/shoulder/crown)
+    sillY = Math.max(0.06, sillY);
+    shoulderY = Math.max(sillY + 0.16, shoulderY);
+    crownY = Math.max(shoulderY + 0.008, crownY);
+    halfWidth = clampNum(halfWidth, 0.24, 0.50);
+    roundness = clampNum(roundness, 0.14, 0.88);
+    tumblehome = clampNum(tumblehome, 0.02, 0.28);
+
+    return { z, halfWidth, sillY, shoulderY, crownY, roundness, tumblehome };
+  });
+
+  // Build non-self-intersecting canopy stations with profile overrides
+  let canopy: CanopySection[];
+  if (isUtilityCab || isPickup) {
+    const rawCanopy = base.canopy.map((c) => ({
+      z: c.z,
+      halfWidth: c.halfWidth,
+      baseY: mapY(c.baseY),
+      roofY: mapY(c.roofY),
+      roundness: c.roundness,
+      tumblehome: c.tumblehome,
+    }));
+    // Apply windshield rake shift on front two stations
+    const lastIdx = rawCanopy.length - 1;
+    if (lastIdx >= 2) {
+      const rakeDelta = clampNum((profile.windshieldRake - 0.07) * 0.45, -0.05, 0.05);
+      rawCanopy[lastIdx].z = clampNum(rawCanopy[lastIdx].z + rakeDelta * 0.5, rawCanopy[lastIdx - 2].z + 0.05, 0.485);
+      rawCanopy[lastIdx - 1].z = clampNum(
+        rawCanopy[lastIdx - 1].z - rakeDelta * 0.5,
+        rawCanopy[lastIdx - 2].z + 0.025,
+        rawCanopy[lastIdx].z - 0.022,
+      );
+    }
+    // Enforce roof peak matches targetTopY and tuck baseY inside hull shoulder
+    let maxRoof = -Infinity;
+    for (const c of rawCanopy) if (c.roofY > maxRoof) maxRoof = c.roofY;
+    const roofFix = targetTopY - maxRoof;
+    canopy = rawCanopy.map((c, idx) => {
+      const hullAtZ = sampleHullSectionAt(sections, c.z);
+      const baseY = Math.min(c.baseY, hullAtZ.shoulderY - 0.02);
+      const peakWeight = idx <= lastIdx - 1 ? 1.0 : 0.35;
+      const roofY = Math.max(baseY + 0.06, c.roofY + roofFix * peakWeight);
+      return { ...c, baseY, roofY };
+    });
+  } else {
+    const z5 = clampNum(cowlZ, 0.14, 0.40);
+    const rake = clampNum(profile.windshieldRake, 0.05, 0.175);
+    const z3 = clampNum(z5 - rake, -0.04, z5 - 0.05);
+    const z4 = (z3 + z5) * 0.52;
+
+    let z1: number;
+    let z0: number;
+    if (profile.roofline === 'estate') {
+      z1 = clampNum(Math.min(z3 - 0.46, -0.32), -0.39, z3 - 0.18);
+      z0 = clampNum(z1 - clampNum(profile.cPillarAngle, 0.04, 0.12), -0.475, z1 - 0.035);
+    } else if (profile.roofline === 'hatch') {
+      z1 = clampNum(Math.min(z3 - 0.36, -0.22), -0.37, z3 - 0.14);
+      z0 = clampNum(z1 - clampNum(profile.cPillarAngle, 0.04, 0.13), -0.46, z1 - 0.035);
+    } else if (profile.roofline === 'fastback') {
+      z1 = clampNum(profile.roofPeakPos - 0.09, -0.25, z3 - 0.06);
+      z0 = clampNum(z1 - clampNum(profile.cPillarAngle, 0.10, 0.25), -0.435, z1 - 0.055);
+    } else {
+      z1 = clampNum(profile.roofPeakPos - 0.10, -0.27, z3 - 0.07);
+      z0 = clampNum(z1 - clampNum(profile.cPillarAngle, 0.06, 0.17), -0.40, z1 - 0.045);
+    }
+    const z2 = clampNum(profile.roofPeakPos, z1 + 0.025, z3 - 0.025);
+
+    const zArr = [z0, z1, z2, z3, z4, z5];
+    for (let i = 1; i < zArr.length; i++) {
+      if (zArr[i] < zArr[i - 1] + 0.022) zArr[i] = zArr[i - 1] + 0.022;
+    }
+
+    const baseRoofW = base.canopy[Math.min(2, base.canopy.length - 1)]?.halfWidth ?? 0.34;
+    const baseRound = base.canopy[Math.min(2, base.canopy.length - 1)]?.roundness ?? 0.50;
+    const baseTumble = base.canopy[Math.min(2, base.canopy.length - 1)]?.tumblehome ?? 0.21;
+    const widthWeights = [0.89, 0.985, 1.0, 0.985, 0.94, 0.88];
+
+    const hAt = (idx: number): number => sampleHullSectionAt(sections, zArr[idx]).shoulderY;
+    const bAt = (idx: number): number => Math.min(hAt(idx) - 0.035, targetTopY - 0.09);
+
+    const rPeak = Math.max(bAt(2) + 0.08, targetTopY);
+    const isLongRoof = profile.roofline === 'estate' || profile.roofline === 'hatch';
+    const isFastback = profile.roofline === 'fastback';
+
+    const roofTargets = [
+      // z0 rear base
+      isLongRoof
+        ? bAt(0) + (rPeak - bAt(0)) * 0.34
+        : bAt(0) + Math.min(0.11, (rPeak - bAt(0)) * 0.22),
+      // z1 rear roof edge
+      isLongRoof ? rPeak - 0.015 : isFastback ? rPeak - 0.082 : rPeak - 0.042,
+      // z2 roof apex
+      rPeak,
+      // z3 front roof header
+      rPeak - (isLongRoof ? 0.018 : 0.030),
+      // z4 mid windshield
+      bAt(4) + (rPeak - bAt(4)) * 0.56,
+      // z5 cowl base
+      bAt(5) + Math.min(0.09, (rPeak - bAt(5)) * 0.22),
+    ];
+
+    canopy = zArr.map((z, idx) => {
+      const baseY = Math.max(dim.rideHeight + 0.14, bAt(idx));
+      const roofY = Math.max(baseY + 0.055, roofTargets[idx]);
+      const roundness = clampNum(baseRound + (idx === 0 || idx === 5 ? 0.08 : 0), 0.28, 0.78);
+      const tumblehome = clampNum(
+        baseTumble * (idx === 0 || idx === 5 ? 0.78 : 1.0) * (isLongRoof ? 0.88 : 1.0),
+        0.10,
+        0.28,
+      );
+      return {
+        z,
+        halfWidth: baseRoofW * widthWeights[idx],
+        baseY,
+        roofY,
+        roundness,
+        tumblehome,
+      };
+    });
+  }
+
+  return {
+    id: `${bodyType}:${dim.id}`,
+    naturalBh: base.naturalBh,
+    tireScale: base.tireScale,
+    rideHeight: dim.rideHeight,
+    hoodLength: profile.hoodLength,
+    fenderFlare: profile.fenderFlare,
+    wheelZFront,
+    wheelZRear,
+    wheelArchRadius,
+    wheelArchHeight: dim.wheelRadius + archGap,
+    wheelCenterY,
+    wheelArchTopY,
+    unitLength: dim.length,
+    isMetricY: true,
+    profile,
+    hasCargoStep: base.hasCargoStep,
+    sections,
+    canopy,
+  };
 }
 
 function buildLoftedCanopyGeometry(
@@ -721,8 +1070,9 @@ function buildLoftedCanopyGeometry(
     }
   }
 
+  const capOffset = spec.isMetricY ? 0.0005 : 0.002;
   const rearIdx = verts.length / 3;
-  verts.push(0, (spec.canopy[0].baseY + spec.canopy[0].roofY) * 0.5, zMin - 0.002);
+  verts.push(0, (spec.canopy[0].baseY + spec.canopy[0].roofY) * 0.5, zMin - capOffset);
   uvs.push(0.5, 0.25);
   for (let r = 0; r < radial; r++) {
     indices.push(rearIdx, r, (r + 1) % radial);
@@ -731,7 +1081,7 @@ function buildLoftedCanopyGeometry(
   const lastRow = stations * radial;
   const frontIdx = verts.length / 3;
   const lastSec = spec.canopy[spec.canopy.length - 1];
-  verts.push(0, (lastSec.baseY + lastSec.roofY) * 0.5, zMax + 0.002);
+  verts.push(0, (lastSec.baseY + lastSec.roofY) * 0.5, zMax + capOffset);
   uvs.push(0.5, 0.75);
   for (let r = 0; r < radial; r++) {
     indices.push(frontIdx, lastRow + ((r + 1) % radial), lastRow + r);
@@ -757,27 +1107,60 @@ function getArchLinerGeometry(segments: number): THREE.BufferGeometry {
 }
 
 const HULL_PACK_CACHE = new Map<string, LoftedHullPack>();
+const LOD2_HULL_CACHE = new Map<string, LoftedHullPack>();
 
-export function getLoftedHull(
-  sil: string,
-  quality: QualityPreset = 'medium',
-  tier: 'hero' | 'fleet' = 'hero',
+function measureGeometryBounds(
+  hullGeo: THREE.BufferGeometry,
+  canopyGeo: THREE.BufferGeometry,
+): { rawHalfWidth: number; rawLength: number; rawMinY: number; rawMaxY: number } {
+  const hullPos = hullGeo.attributes.position as THREE.BufferAttribute;
+  let maxAbsX = 0;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < hullPos.count; i++) {
+    const ax = Math.abs(hullPos.getX(i));
+    const y = hullPos.getY(i);
+    const z = hullPos.getZ(i);
+    if (ax > maxAbsX) maxAbsX = ax;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  const canPos = canopyGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < canPos.count; i++) {
+    const y = canPos.getY(i);
+    if (y > maxY) maxY = y;
+  }
+  return {
+    rawHalfWidth: Math.max(0.1, maxAbsX),
+    rawLength: Math.max(0.1, maxZ - minZ),
+    rawMinY: minY,
+    rawMaxY: maxY,
+  };
+}
+
+function computePackMeta(
+  bodyType: string,
+  spec: BodyTypeParamSpec,
+  hullGeo: THREE.BufferGeometry,
+  canopyGeo: THREE.BufferGeometry,
+  archLinerGeo: THREE.BufferGeometry,
 ): LoftedHullPack {
-  const bodyType = normalizeBodyType(sil);
-  const key = `${bodyType}:${tier}:${quality}`;
-  const cached = HULL_PACK_CACHE.get(key);
-  if (cached) return cached;
-
-  const spec = BODY_TYPE_SPECS[bodyType] ?? BODY_TYPE_SPECS.coupe;
-  const cfg = TUNING.hullLod[tier][quality];
-  const hullGeo = buildLoftedBodyGeometry(spec, cfg.stations, cfg.radial);
-  const canopyGeo = buildLoftedCanopyGeometry(spec, cfg.canopyStations, cfg.canopyRadial);
-  const archLinerGeo = getArchLinerGeometry(tier === 'hero' ? (quality === 'high' ? 18 : 12) : 8);
-
-  let roofY = 1.24;
+  let roofY = 0;
   let sumZ = 0;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  let baseY = Infinity;
+  let maxW = 0;
   for (const c of spec.canopy) {
     if (c.roofY > roofY) roofY = c.roofY;
+    if (c.z < minZ) minZ = c.z;
+    if (c.z > maxZ) maxZ = c.z;
+    if (c.baseY < baseY) baseY = c.baseY;
+    if (c.halfWidth > maxW) maxW = c.halfWidth;
     sumZ += c.z;
   }
   const cabinZ = sumZ / spec.canopy.length;
@@ -786,15 +1169,21 @@ export function getLoftedHull(
   const rearSec = sampleHullSectionAt(spec.sections, -0.475);
   const hullTris = hullGeo.index ? Math.round(hullGeo.index.count / 3) : 0;
   const canopyTris = canopyGeo.index ? Math.round(canopyGeo.index.count / 3) : 0;
+  const rawBounds = measureGeometryBounds(hullGeo, canopyGeo);
 
-  const pack: LoftedHullPack = {
+  return {
     bodyType,
     hullGeo,
     canopyGeo,
     archLinerGeo,
     spec,
-    roofY,
+    roofY: Math.max(roofY, rawBounds.rawMaxY),
     cabinZ,
+    rawHalfWidth: rawBounds.rawHalfWidth,
+    rawLength: rawBounds.rawLength,
+    rawMinY: rawBounds.rawMinY,
+    rawMaxY: rawBounds.rawMaxY,
+    canopyBounds: { minZ, maxZ, baseY, roofY, halfWidth: maxW },
     frontAnchor: {
       halfWidth: frontSec.halfWidth,
       sillY: frontSec.sillY,
@@ -810,12 +1199,181 @@ export function getLoftedHull(
     hullTris,
     canopyTris,
   };
+}
+
+export function getLoftedHull(
+  sil: string,
+  quality: QualityPreset = 'medium',
+  tier: 'hero' | 'fleet' = 'hero',
+  shapeSpec?: CarShapeSpec,
+): LoftedHullPack {
+  const bodyType = normalizeBodyType(sil);
+  const specId = shapeSpec ? shapeSpec.dim.id : bodyType;
+  const key = `${specId}:${bodyType}:${tier}:${quality}`;
+  const cached = HULL_PACK_CACHE.get(key);
+  if (cached) return cached;
+
+  const spec = shapeSpec
+    ? buildCarHullSpec(bodyType, shapeSpec)
+    : (BODY_TYPE_SPECS[bodyType] ?? BODY_TYPE_SPECS.coupe);
+  const cfg = TUNING.hullLod[tier][quality];
+  const hullGeo = buildLoftedBodyGeometry(spec, cfg.stations, cfg.radial);
+  const canopyGeo = buildLoftedCanopyGeometry(spec, cfg.canopyStations, cfg.canopyRadial);
+  const archLinerGeo = getArchLinerGeometry(
+    tier === 'hero' ? (quality === 'high' || quality === 'ultra' ? 18 : 12) : 8,
+  );
+  const pack = computePackMeta(bodyType, spec, hullGeo, canopyGeo, archLinerGeo);
   HULL_PACK_CACHE.set(key, pack);
+  return pack;
+}
+
+export function getLod2LoftedHull(sil: string, shapeSpec?: CarShapeSpec): LoftedHullPack {
+  const bodyType = normalizeBodyType(sil);
+  const key = shapeSpec ? `${shapeSpec.dim.id}:${bodyType}` : bodyType;
+  const cached = LOD2_HULL_CACHE.get(key);
+  if (cached) return cached;
+
+  const spec = shapeSpec
+    ? buildCarHullSpec(bodyType, shapeSpec)
+    : (BODY_TYPE_SPECS[bodyType] ?? BODY_TYPE_SPECS.coupe);
+  // 18x10 lofted hull = 380 tris, matching LOD1 silhouette contours cleanly at ~300-500 tris
+  const hullGeo = buildLoftedBodyGeometry(spec, 18, 10);
+  const canopyGeo = buildLoftedCanopyGeometry(spec, 6, 8);
+  const archLinerGeo = getArchLinerGeometry(6);
+  const pack = computePackMeta(bodyType, spec, hullGeo, canopyGeo, archLinerGeo);
+  LOD2_HULL_CACHE.set(key, pack);
   return pack;
 }
 
 export function clearLoftedHullCache(): void {
   HULL_PACK_CACHE.clear();
+  LOD2_HULL_CACHE.clear();
+}
+
+export interface HullValidationResult {
+  ok: boolean;
+  minSectionZStep: number;
+  minCanopyZStep: number;
+  minRingArea: number;
+  reason?: string;
+}
+
+function checkLoftRingConsistency(
+  geo: THREE.BufferGeometry,
+  stations: number,
+  radial: number,
+): { ok: boolean; minArea: number; reason?: string } {
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  let minArea = Infinity;
+  let prevZ = -Infinity;
+  for (let s = 0; s <= stations; s++) {
+    const base = s * radial;
+    const z = pos.getZ(base);
+    if (s > 0 && z <= prevZ + 1e-5) {
+      return { ok: false, minArea: 0, reason: `Non-increasing ring z at station ${s}: ${z} <= ${prevZ}` };
+    }
+    prevZ = z;
+    // Signed shoelace area in XY plane verifies non-self-intersecting loop
+    let area2 = 0;
+    for (let r = 0; r < radial; r++) {
+      const i0 = base + r;
+      const i1 = base + ((r + 1) % radial);
+      area2 += pos.getX(i0) * pos.getY(i1) - pos.getX(i1) * pos.getY(i0);
+    }
+    const absArea = Math.abs(area2) * 0.5;
+    if (absArea < minArea) minArea = absArea;
+    if (area2 >= -1e-4 && area2 <= 1e-4) {
+      return { ok: false, minArea: absArea, reason: `Degenerate ring area at station ${s}: ${absArea}` };
+    }
+  }
+  return { ok: true, minArea };
+}
+
+export function validateLoftedHullPack(
+  pack: LoftedHullPack,
+  quality: QualityPreset = 'medium',
+  tier: 'hero' | 'fleet' = 'hero',
+): HullValidationResult {
+  const { spec } = pack;
+  let minSectionZStep = Infinity;
+  for (let i = 1; i < spec.sections.length; i++) {
+    const dz = spec.sections[i].z - spec.sections[i - 1].z;
+    if (dz < minSectionZStep) minSectionZStep = dz;
+    if (dz <= 0) {
+      return {
+        ok: false,
+        minSectionZStep,
+        minCanopyZStep: 0,
+        minRingArea: 0,
+        reason: `Section z not strictly increasing at ${i}: ${spec.sections[i].z} <= ${spec.sections[i - 1].z}`,
+      };
+    }
+  }
+  for (const s of spec.sections) {
+    if (s.sillY >= s.shoulderY || s.crownY < s.shoulderY - 0.05 || s.halfWidth <= 0.05) {
+      return {
+        ok: false,
+        minSectionZStep,
+        minCanopyZStep: 0,
+        minRingArea: 0,
+        reason: `Inverted section at z=${s.z}`,
+      };
+    }
+  }
+  let minCanopyZStep = Infinity;
+  for (let i = 1; i < spec.canopy.length; i++) {
+    const dz = spec.canopy[i].z - spec.canopy[i - 1].z;
+    if (dz < minCanopyZStep) minCanopyZStep = dz;
+    if (dz <= 0) {
+      return {
+        ok: false,
+        minSectionZStep,
+        minCanopyZStep,
+        minRingArea: 0,
+        reason: `Canopy z not strictly increasing at ${i}`,
+      };
+    }
+  }
+  for (const c of spec.canopy) {
+    if (c.baseY >= c.roofY || c.halfWidth <= 0.05) {
+      return {
+        ok: false,
+        minSectionZStep,
+        minCanopyZStep,
+        minRingArea: 0,
+        reason: `Inverted canopy at z=${c.z}`,
+      };
+    }
+  }
+
+  const cfg = TUNING.hullLod[tier][quality];
+  const hullCheck = checkLoftRingConsistency(pack.hullGeo, cfg.stations, cfg.radial);
+  if (!hullCheck.ok) {
+    return {
+      ok: false,
+      minSectionZStep,
+      minCanopyZStep,
+      minRingArea: hullCheck.minArea,
+      reason: `Hull: ${hullCheck.reason}`,
+    };
+  }
+  const canCheck = checkLoftRingConsistency(pack.canopyGeo, cfg.canopyStations, cfg.canopyRadial);
+  if (!canCheck.ok) {
+    return {
+      ok: false,
+      minSectionZStep,
+      minCanopyZStep,
+      minRingArea: canCheck.minArea,
+      reason: `Canopy: ${canCheck.reason}`,
+    };
+  }
+
+  return {
+    ok: true,
+    minSectionZStep,
+    minCanopyZStep,
+    minRingArea: Math.min(hullCheck.minArea, canCheck.minArea),
+  };
 }
 
 export function drawPanelSeamsOnContext(

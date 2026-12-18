@@ -6,6 +6,7 @@ import {
   EVENT_LABELS,
 } from '../game/constants';
 import { isRivalChallengeReady, nextBlacklistChallenge } from '../game/rules';
+import { formatKeyLabel } from '../game/settings';
 import type { EventType, HudSnapshot } from '../game/types';
 
 interface MainMenuProps {
@@ -31,6 +32,7 @@ const EVENT_ITEMS: Array<{ id: EventType | 'blacklist'; label: string }> = [
   { id: 'drag', label: 'Drag (6-Speed)' },
   { id: 'speedtrap', label: 'Speedtrap' },
   { id: 'tollbooth', label: 'Tollbooth' },
+  { id: 'drift', label: 'Drift' },
 ];
 
 export const MainMenu: React.FC<MainMenuProps> = ({
@@ -387,7 +389,16 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       {/* Bottom Clean Control Hints */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] sm:text-[11px] uppercase tracking-[0.16em] text-slate-300/90">
         <span style={{ textShadow: '0 1px 6px rgba(0,0,0,0.9)' }}>
-          WASD Drive · Shift Drift · Space Nitro · Q Speed Breaker · Drive In or [B] Enter Shop · Tab Map · P Pause
+          {formatKeyLabel(snap.settings.keyBindings.throttle)}
+          {formatKeyLabel(snap.settings.keyBindings.steerLeft)}
+          {formatKeyLabel(snap.settings.keyBindings.brake)}
+          {formatKeyLabel(snap.settings.keyBindings.steerRight)} Drive ·{' '}
+          {formatKeyLabel(snap.settings.keyBindings.handbrake)} Drift ·{' '}
+          {formatKeyLabel(snap.settings.keyBindings.nitro)} Nitro ·{' '}
+          {formatKeyLabel(snap.settings.keyBindings.speedBreaker)} Speed Breaker ·{' '}
+          {formatKeyLabel(snap.settings.keyBindings.photoMode)} Photo · Drive In or [{formatKeyLabel(snap.settings.keyBindings.enterShop)}] Enter Shop ·{' '}
+          {formatKeyLabel(snap.settings.keyBindings.worldMap)} Map ·{' '}
+          {formatKeyLabel(snap.settings.keyBindings.pause)} Pause
         </span>
         <span className="font-mono-num text-[#ffd08a]" style={{ textShadow: '0 1px 6px rgba(0,0,0,0.9)' }}>
           Bounty ${snap.save.bty.toLocaleString()}

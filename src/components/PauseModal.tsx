@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { BLACKLIST } from '../game/constants';
 import type { RedlineEngine } from '../game/engine';
+import { formatKeyLabel } from '../game/settings';
 import type { HudSnapshot } from '../game/types';
 import { OptionsModal, type OptionsTab } from './OptionsModal';
 
@@ -134,7 +135,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             <button
               type="button"
               onClick={() => engine.skipRadioTrack()}
-              title="Next Track [N]"
+              title={`Next Track [${formatKeyLabel(snap.settings.keyBindings.nextTrack)}]`}
               className="px-2 py-1 bg-white/10 hover:bg-white/20 text-white cursor-pointer"
             >
               ⏭

@@ -1,15 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BODY_KITS,
   CARS,
   DECAL_STYLES,
   GAUGE_STYLES,
   HOOD_STYLES,
-  PAINT_SWATCHES,
+  PAINT_FINISH_ORDER,
+  PAINT_FINISH_SPECS,
   PART_TIER_NAMES,
+  QUICK_PAINT_SWATCHES,
   RIM_COLORS,
+  RIM_SIZE_OPTIONS,
   ROOF_SCOOPS,
   SPOILER_STYLES,
+  UNDERGLOW_SWATCHES,
   UPGRADE_COSTS,
   UPGRADE_NAMES,
   VINYL_STYLES,
@@ -19,11 +23,23 @@ import {
 import {
   type CarPerformanceClass,
   computeCarStats,
+  getCarBuild,
   getCarClassTier,
   getCarUnlockText,
+  hexToHsv,
+  hexToRgb,
+  hsvToHex,
   isCarSelectable,
+  rgbToHex,
 } from '../game/rules';
-import type { CarVisualConfig, HudSnapshot, TuningConfig } from '../game/types';
+import { formatKeyLabel } from '../game/settings';
+import type {
+  CarVisualConfig,
+  HudSnapshot,
+  PaintFinish,
+  RimSizeInches,
+  TuningConfig,
+} from '../game/types';
 import { BrandBadge } from './BrandBadge';
 
 interface GarageOverlayProps {
@@ -33,7 +49,11 @@ interface GarageOverlayProps {
   onSetTuning: (key: keyof TuningConfig, value: number) => void;
   onSetVisualPart: (key: keyof CarVisualConfig, value: number) => void;
   onSetPaint: (index: number) => void;
+  onSetPaintColor: (hex: number | null, reduceHeat?: boolean) => void;
+  onSetPaintFinish: (finish: PaintFinish) => void;
+  onSetRimSize: (size: RimSizeInches) => void;
   onSetWheelStyle: (index: number) => void;
+  onSetUnderglow: (index: number) => void;
   onExit: () => void;
 }
 
@@ -50,7 +70,11 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
   onSetTuning,
   onSetVisualPart,
   onSetPaint,
+  onSetPaintColor,
+  onSetPaintFinish,
+  onSetRimSize,
   onSetWheelStyle,
+  onSetUnderglow,
   onExit,
 }) => {
   const { save } = snap;
@@ -58,16 +82,48 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
     snap.shopMode === 'parts' ? 'tuning' : 'cars',
   );
   const [classFilter, setClassFilter] = useState<'ALL' | CarPerformanceClass>('ALL');
+  const svPadRef = useRef<HTMLDivElement | null>(null);
+  const svDraggingRef = useRef(false);
 
   useEffect(() => {
     setTab(snap.shopMode === 'parts' ? 'tuning' : 'cars');
   }, [snap.shopMode]);
 
   const stats = computeCarStats(save);
+  const build = getCarBuild(save);
   const activeCar = CARS[save.sel] ?? CARS[0];
   const lockedForAction = snap.heat > 0 || snap.raceActive;
   const carHeat = save.hs[save.sel] | 0;
   const carStrikes = save.sk[save.sel] | 0;
+  const activePaintHex = build.paintColor ?? activeCar.color;
+  const activeRgb = hexToRgb(activePaintHex);
+  const activePaintFinish: PaintFinish = build.paintFinish ?? 'gloss';
+  const activeRimSize: RimSizeInches = build.visuals.rimSizeIn ?? 18;
+  const [hsv, setHsv] = useState<{ h: number; s: number; v: number }>(() => hexToHsv(activePaintHex));
+  const [hexDraft, setHexDraft] = useState<string>(() => hexToCss(activePaintHex));
+
+  useEffect(() => {
+    const nextHsv = hexToHsv(activePaintHex);
+    // Preserve hue when picking pure black/white/gray so the hue slider doesn't jump to 0°
+    setHsv((prev) => (nextHsv.s < 0.02 ? { h: prev.h, s: nextHsv.s, v: nextHsv.v } : nextHsv));
+    setHexDraft(hexToCss(activePaintHex));
+  }, [activePaintHex, save.sel]);
+
+  const throttleKeyLabel = formatKeyLabel(snap.settings.keyBindings.throttle);
+
+  const applySvFromClient = (clientX: number, clientY: number, reduceHeat: boolean) => {
+    const el = svPadRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const s = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+    const v = Math.max(0, Math.min(1, 1 - (clientY - rect.top) / Math.max(1, rect.height)));
+    setHsv((prev) => {
+      const next = { h: prev.h, s, v };
+      onSetPaintColor(hsvToHex(next.h, next.s, next.v), reduceHeat);
+      return next;
+    });
+  };
+  void onSetPaint;
 
   const shopHeading =
     snap.shopMode === 'dealership'
@@ -138,7 +194,7 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
                 {activeCar.engineType.toUpperCase()}
               </span>
               <span className="px-1.5 py-0.5 text-[9px] uppercase tracking-wider bg-white/5 border border-white/10 text-slate-300">
-                Hold W: Rev
+                Hold {throttleKeyLabel}: Rev
               </span>
               {carHeat > 0 && (
                 <span className="font-mono-num text-[#ff7a1a]">
@@ -320,7 +376,7 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
                 Part Tiers (Stock → Ultimate)
               </div>
               {UPGRADE_NAMES.map((name, slot) => {
-                const lvl = save.up[slot];
+                const lvl = build.up[slot];
                 const tierLabel = PART_TIER_NAMES[lvl] ?? 'Ultimate';
                 const isMax = lvl >= 5;
                 const cost = isMax ? 0 : UPGRADE_COSTS[lvl];
@@ -373,21 +429,21 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
                     label: 'Ride Height',
                     left: 'Slammed (+Grip)',
                     right: 'Raised',
-                    val: save.tuning.rideHeight,
+                    val: build.tuning.rideHeight,
                   },
                   {
                     key: 'aero',
                     label: 'Aero Downforce',
                     left: 'Low Drag (+Top Speed)',
                     right: 'High DF (+Cornering)',
-                    val: save.tuning.aero,
+                    val: build.tuning.aero,
                   },
                   {
                     key: 'nitrousMix',
                     label: 'Nitrous Mix',
                     left: 'Long Burn',
                     right: 'High Boost',
-                    val: save.tuning.nitrousMix,
+                    val: build.tuning.nitrousMix,
                   },
                 ] as const
               ).map((sl) => (
@@ -429,31 +485,31 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
             <OptionGrid
               label="Body Kit"
               items={BODY_KITS}
-              value={save.visuals.bodyKit}
+              value={build.visuals.bodyKit}
               onChange={(v) => onSetVisualPart('bodyKit', v)}
             />
             <OptionGrid
               label="Rear Spoiler"
               items={SPOILER_STYLES}
-              value={save.visuals.spoiler}
+              value={build.visuals.spoiler}
               onChange={(v) => onSetVisualPart('spoiler', v)}
             />
             <OptionGrid
               label="Hood Cowl"
               items={HOOD_STYLES}
-              value={save.visuals.hood}
+              value={build.visuals.hood}
               onChange={(v) => onSetVisualPart('hood', v)}
             />
             <OptionGrid
               label="Roof Scoop"
               items={ROOF_SCOOPS}
-              value={save.visuals.roofScoop}
+              value={build.visuals.roofScoop}
               onChange={(v) => onSetVisualPart('roofScoop', v)}
             />
             <OptionGrid
               label="Window Tint"
               items={WINDOW_TINTS}
-              value={save.visuals.tint}
+              value={build.visuals.tint}
               onChange={(v) => onSetVisualPart('tint', v)}
             />
 
@@ -466,12 +522,36 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
                     type="button"
                     onClick={() => onSetWheelStyle(i)}
                     className={`px-2 py-1.5 text-[11px] text-left border cursor-pointer ${
-                      save.wc === i
+                      build.wc === i
                         ? 'bg-white text-[#090b10] border-white font-bold'
                         : 'acrylic-card text-slate-300 hover:border-white/40'
                     }`}
                   >
                     {ws.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-slate-400 mb-1.5">
+                <span>Rim Size</span>
+                <span className="font-mono-num text-[#7fe6ff] font-bold">{activeRimSize}&quot;</span>
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {RIM_SIZE_OPTIONS.map((size) => (
+                  <button
+                    key={size}
+                    type="button"
+                    data-testid={`rim-size-${size}`}
+                    onClick={() => onSetRimSize(size)}
+                    className={`py-1.5 text-xs font-mono-num font-bold border cursor-pointer ${
+                      activeRimSize === size
+                        ? 'bg-[#7fe6ff] text-[#090b10] border-[#7fe6ff]'
+                        : 'acrylic-card text-slate-200 hover:border-white/40'
+                    }`}
+                  >
+                    {size}&quot;
                   </button>
                 ))}
               </div>
@@ -488,7 +568,7 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
                     aria-label={rc.name}
                     onClick={() => onSetVisualPart('rimColor', i)}
                     className={`w-7 h-7 cursor-pointer border-2 ${
-                      save.visuals.rimColor === i ? 'border-white scale-110' : 'border-white/25'
+                      build.visuals.rimColor === i ? 'border-white scale-110' : 'border-white/25'
                     }`}
                     style={{ backgroundColor: hexToCss(rc.hex) }}
                   />
@@ -501,40 +581,249 @@ export const GarageOverlay: React.FC<GarageOverlayProps> = ({
         {/* TAB 4: PAINT, VINYLS, DECALS & GAUGES */}
         {tab === 'wrap' && (
           <section aria-label="Paint, vinyls, decals, and gauges" className="flex flex-col gap-3">
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-slate-400 mb-1.5">Paint Finish</div>
-              <div className="flex flex-wrap gap-2">
-                {PAINT_SWATCHES.map((hex, i) => (
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] uppercase tracking-wider text-slate-400">
+                  Custom Paint (HSV / RGB)
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className="w-4 h-4 border border-white/40"
+                    style={{ backgroundColor: hexToCss(activePaintHex) }}
+                  />
+                  <span className="font-mono-num text-[10px] text-[#ffd08a] uppercase">
+                    {hexToCss(activePaintHex)}
+                  </span>
                   <button
-                    key={hex}
                     type="button"
-                    aria-label={`Paint swatch ${i + 1}`}
-                    onClick={() => onSetPaint(i)}
-                    className={`w-7 h-7 cursor-pointer border-2 transition-transform ${
-                      save.pc === i ? 'border-white scale-110' : 'border-white/25 hover:scale-105'
+                    data-testid="paint-stock-btn"
+                    onClick={() => onSetPaintColor(null, true)}
+                    className="px-1.5 py-0.5 text-[9px] font-bold uppercase border border-white/20 bg-white/5 hover:border-white/45 text-slate-200 cursor-pointer"
+                  >
+                    Stock
+                  </button>
+                </div>
+              </div>
+
+              {/* 2D Saturation / Value Pad */}
+              <div
+                ref={svPadRef}
+                data-testid="paint-sv-pad"
+                role="slider"
+                aria-label="Paint saturation and brightness"
+                aria-valuenow={Math.round(hsv.s * 100)}
+                tabIndex={0}
+                onPointerDown={(e) => {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  svDraggingRef.current = true;
+                  applySvFromClient(e.clientX, e.clientY, false);
+                }}
+                onPointerMove={(e) => {
+                  if (!svDraggingRef.current) return;
+                  applySvFromClient(e.clientX, e.clientY, false);
+                }}
+                onPointerUp={(e) => {
+                  if (!svDraggingRef.current) return;
+                  svDraggingRef.current = false;
+                  applySvFromClient(e.clientX, e.clientY, true);
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                }}
+                className="relative w-full h-28 border border-white/25 cursor-crosshair select-none touch-none"
+                style={{
+                  backgroundImage: `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, hsl(${Math.round(hsv.h)}, 100%, 50%))`,
+                }}
+              >
+                <div
+                  className="absolute w-3.5 h-3.5 rounded-full border-2 border-white shadow-[0_0_0_1px_rgba(0,0,0,0.8)] -translate-x-1/2 -translate-y-1/2 pointer-events-none"
+                  style={{
+                    left: `${(hsv.s * 100).toFixed(1)}%`,
+                    top: `${((1 - hsv.v) * 100).toFixed(1)}%`,
+                    backgroundColor: hexToCss(activePaintHex),
+                  }}
+                />
+              </div>
+
+              {/* Hue Slider */}
+              <input
+                type="range"
+                data-testid="paint-hue-slider"
+                min={0}
+                max={360}
+                step={1}
+                value={Math.round(hsv.h)}
+                aria-label="Paint hue"
+                onChange={(e) => {
+                  const nextH = Number(e.target.value);
+                  const next = { h: nextH, s: hsv.s, v: hsv.v };
+                  setHsv(next);
+                  onSetPaintColor(hsvToHex(next.h, next.s, next.v), false);
+                }}
+                className="w-full h-2.5 cursor-pointer appearance-none border border-white/20"
+                style={{
+                  background:
+                    'linear-gradient(to right, #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000)',
+                }}
+              />
+
+              {/* RGB + Hex + Native Picker */}
+              <div className="grid grid-cols-5 gap-1.5 items-center text-[10px]">
+                {(
+                  [
+                    { label: 'R', key: 'r', val: activeRgb.r },
+                    { label: 'G', key: 'g', val: activeRgb.g },
+                    { label: 'B', key: 'b', val: activeRgb.b },
+                  ] as const
+                ).map((ch) => (
+                  <label key={ch.key} className="flex flex-col gap-0.5 text-slate-400">
+                    <span>{ch.label}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={255}
+                      value={ch.val}
+                      onChange={(e) => {
+                        const clamped = Math.max(0, Math.min(255, Number(e.target.value) || 0));
+                        const nextRgb = { ...activeRgb, [ch.key]: clamped };
+                        onSetPaintColor(rgbToHex(nextRgb.r, nextRgb.g, nextRgb.b), false);
+                      }}
+                      className="w-full px-1.5 py-1 bg-black/40 border border-white/20 font-mono-num text-white focus:outline-none focus:border-[#7fe6ff]"
+                    />
+                  </label>
+                ))}
+                <label className="col-span-2 flex flex-col gap-0.5 text-slate-400">
+                  <span>Hex</span>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="text"
+                      maxLength={7}
+                      value={hexDraft}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setHexDraft(v);
+                        const cleaned = v.trim().replace(/^#/, '');
+                        if (/^[0-9a-fA-F]{6}$/.test(cleaned)) {
+                          onSetPaintColor(parseInt(cleaned, 16), true);
+                        }
+                      }}
+                      className="w-full px-1.5 py-1 bg-black/40 border border-white/20 font-mono-num text-white uppercase focus:outline-none focus:border-[#7fe6ff]"
+                    />
+                    <input
+                      type="color"
+                      aria-label="Pick paint color"
+                      value={hexToCss(activePaintHex)}
+                      onChange={(e) => {
+                        const cleaned = e.target.value.replace(/^#/, '');
+                        if (/^[0-9a-fA-F]{6}$/.test(cleaned)) {
+                          onSetPaintColor(parseInt(cleaned, 16), true);
+                        }
+                      }}
+                      className="w-7 h-6 p-0 bg-transparent border border-white/25 cursor-pointer shrink-0"
+                    />
+                  </div>
+                </label>
+              </div>
+
+              {/* 6 Quick Swatches */}
+              <div className="flex flex-wrap gap-1.5">
+                {QUICK_PAINT_SWATCHES.map((sw) => (
+                  <button
+                    key={sw.name}
+                    type="button"
+                    title={sw.name}
+                    data-testid={`quick-swatch-${sw.name.toLowerCase().replace(/\s+/g, '-')}`}
+                    onClick={() => onSetPaintColor(sw.hex, true)}
+                    className={`w-7 h-6 cursor-pointer border-2 transition-transform ${
+                      activePaintHex === sw.hex
+                        ? 'border-white scale-105'
+                        : 'border-white/25 hover:scale-105'
                     }`}
-                    style={{ backgroundColor: hexToCss(hex) }}
+                    style={{ backgroundColor: hexToCss(sw.hex) }}
                   />
                 ))}
+              </div>
+            </div>
+
+            {/* Paint Finish Selector */}
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-400 mb-1.5">
+                Paint Finish
+              </div>
+              <div className="grid grid-cols-5 gap-1">
+                {PAINT_FINISH_ORDER.map((finish) => {
+                  const spec = PAINT_FINISH_SPECS[finish];
+                  const active = activePaintFinish === finish;
+                  return (
+                    <button
+                      key={finish}
+                      type="button"
+                      data-testid={`paint-finish-${finish}`}
+                      onClick={() => onSetPaintFinish(finish)}
+                      className={`px-1 py-1.5 text-[10px] font-bold uppercase border cursor-pointer ${
+                        active
+                          ? 'bg-[#ff7a1a] border-[#ffd08a] text-[#090b10]'
+                          : 'acrylic-card text-slate-200 hover:border-white/40'
+                      }`}
+                    >
+                      {spec.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-400 mb-1.5">
+                Underglow Neon
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {UNDERGLOW_SWATCHES.map((hex, i) => {
+                  const labels = ['Off', 'Cyber Cyan', 'Neon Pink', 'Toxic Green', 'Street Amber'];
+                  const label = labels[i] ?? `Neon ${i}`;
+                  return (
+                    <button
+                      key={hex}
+                      type="button"
+                      title={label}
+                      aria-label={`Underglow ${label}`}
+                      onClick={() => onSetUnderglow(i)}
+                      className={`h-7 px-2 text-[10px] font-bold uppercase tracking-wider cursor-pointer border-2 transition-transform flex items-center gap-1.5 ${
+                        build.ug === i
+                          ? 'border-white bg-white/15 text-white scale-105'
+                          : 'border-white/25 text-slate-300 hover:scale-105'
+                      }`}
+                    >
+                      <span
+                        className="w-3 h-3 rounded-full border border-white/40 shrink-0"
+                        style={{
+                          backgroundColor: hex === 0 ? '#11151d' : hexToCss(hex),
+                          boxShadow: hex === 0 ? 'none' : `0 0 8px ${hexToCss(hex)}`,
+                        }}
+                      />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
             <OptionGrid
               label="Vinyl Wrap"
               items={VINYL_STYLES}
-              value={save.visuals.vinyl}
+              value={build.visuals.vinyl}
               onChange={(v) => onSetVisualPart('vinyl', v)}
             />
             <OptionGrid
               label="Door Decals"
               items={DECAL_STYLES}
-              value={save.visuals.decal}
+              value={build.visuals.decal}
               onChange={(v) => onSetVisualPart('decal', v)}
             />
             <OptionGrid
               label="HUD Speedometer Gauge"
               items={GAUGE_STYLES}
-              value={save.visuals.gaugeStyle}
+              value={build.visuals.gaugeStyle}
               onChange={(v) => onSetVisualPart('gaugeStyle', v)}
             />
           </section>

@@ -1,7 +1,33 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { MOON_PHASE_NAMES } from '../game/constants';
 import type { RedlineEngine } from '../game/engine';
-import type { HudSnapshot, QualityPreset, TrafficDensity } from '../game/types';
+import {
+  downloadSaveJson,
+  getDesktopSaveFilePath,
+  summarizeSave,
+  validateAndMigrateImportedSave,
+  type SaveImportValidationSuccess,
+} from '../game/save';
+import {
+  CAMERA_VIEW_LABELS,
+  CAMERA_VIEW_ORDER,
+  EXPOSURE_MAX,
+  EXPOSURE_MIN,
+  KEY_ACTION_META,
+  QUALITY_PRESET_ORDER,
+  RENDER_SCALE_MAX,
+  RENDER_SCALE_MIN,
+  formatKeyLabel,
+} from '../game/settings';
+import type {
+  AntiAliasMode,
+  CameraViewMode,
+  HudSnapshot,
+  KeyActionId,
+  QualityPreset,
+  TrafficDensity,
+  TransmissionMode,
+} from '../game/types';
 
 export type OptionsTab = 'graphics' | 'audio' | 'controls' | 'gameplay' | 'lighting';
 
@@ -24,21 +50,16 @@ const TABS: Array<{ id: OptionsTab; label: string }> = [
   { id: 'lighting', label: 'Time & Lighting' },
 ];
 
-const KEY_BINDINGS: Array<{ keys: string; action: string }> = [
-  { keys: 'W / Up', action: 'Throttle / Garage Rev' },
-  { keys: 'S / Down', action: 'Brake / Reverse' },
-  { keys: 'A / D or Left / Right', action: 'Steer' },
-  { keys: 'Space', action: 'Nitrous Boost' },
-  { keys: 'Shift / X', action: 'Handbrake Drift' },
-  { keys: 'Q', action: 'Speed Breaker (Bullet Time)' },
-  { keys: 'L', action: 'High Beams / Accept Street Duel' },
-  { keys: 'N', action: 'Skip Music Track' },
-  { keys: 'H', action: 'Photo Mode (Hide/Show HUD)' },
-  { keys: 'R / Tab / G', action: 'Events / World Map / Garage' },
-  { keys: 'E / F', action: 'Drag Manual Upshift / Downshift' },
-  { keys: 'P / Esc', action: 'Pause Menu' },
-  { keys: 'F4', action: 'Telemetry & AI Debug Panel' },
+const CONTROL_CATEGORIES: readonly ('Driving' | 'Camera & Shifting' | 'World & Menus')[] = [
+  'Driving',
+  'Camera & Shifting',
+  'World & Menus',
 ];
+
+const ACTION_LABEL_MAP: Record<KeyActionId, string> = KEY_ACTION_META.reduce((acc, m) => {
+  acc[m.id] = m.label;
+  return acc;
+}, {} as Record<KeyActionId, string>);
 
 export const OptionsModal: React.FC<OptionsModalProps> = ({
   snap,
@@ -51,7 +72,114 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
   onOpenRapSheet,
 }) => {
   const [tab, setTab] = useState<OptionsTab>(initialTab);
+  const [listeningAction, setListeningAction] = useState<KeyActionId | null>(null);
+  const [conflict, setConflict] = useState<{
+    action: KeyActionId;
+    key: string;
+    conflictAction: KeyActionId;
+  } | null>(null);
+  const [rebindError, setRebindError] = useState<string | null>(null);
+  const [desktopSavePath, setDesktopSavePath] = useState<string | null>(null);
+  const [pendingImport, setPendingImport] = useState<SaveImportValidationSuccess | null>(null);
+  const [saveNotice, setSaveNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   const { save } = snap;
+  const currentSummary = summarizeSave(save);
+  const kb = snap.settings.keyBindings;
+  const shiftUpLabel = formatKeyLabel(kb.shiftUp);
+  const shiftDownLabel = formatKeyLabel(kb.shiftDown);
+  const cycleCamLabel = formatKeyLabel(kb.cycleCamera);
+
+  useEffect(() => {
+    let active = true;
+    void getDesktopSaveFilePath().then((p) => {
+      if (active) setDesktopSavePath(p);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleExportSave = () => {
+    const filename = downloadSaveJson(save);
+    setPendingImport(null);
+    setSaveNotice({
+      kind: 'ok',
+      text: `Exported save (v${save.version}) to ${filename}.`,
+    });
+  };
+
+  const handleImportFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const result = validateAndMigrateImportedSave(text);
+      if (!result.ok) {
+        setPendingImport(null);
+        setSaveNotice({ kind: 'error', text: result.error });
+        return;
+      }
+      setSaveNotice(null);
+      setPendingImport(result);
+    } catch {
+      setPendingImport(null);
+      setSaveNotice({ kind: 'error', text: 'Failed to read the selected save file.' });
+    }
+  };
+
+  const handleConfirmImport = () => {
+    if (!pendingImport) return;
+    engine.importSaveState(pendingImport.save);
+    const migNote = pendingImport.migrated
+      ? ` (migrated v${pendingImport.sourceVersion} → v${pendingImport.save.version})`
+      : '';
+    setSaveNotice({
+      kind: 'ok',
+      text: `Imported save for ${pendingImport.summary.playerName}${migNote}.`,
+    });
+    setPendingImport(null);
+  };
+
+  useEffect(() => {
+    if (tab !== 'controls') {
+      setListeningAction(null);
+      setConflict(null);
+      setRebindError(null);
+    }
+  }, [tab]);
+
+  useEffect(() => {
+    if (!listeningAction) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        setListeningAction(null);
+        setRebindError(null);
+        return;
+      }
+      const res = engine.setKeyBinding(listeningAction, e.key, false);
+      if (res.applied) {
+        setListeningAction(null);
+        setConflict(null);
+        setRebindError(null);
+      } else if (res.conflictAction) {
+        setConflict({
+          action: listeningAction,
+          key: e.key,
+          conflictAction: res.conflictAction,
+        });
+        setListeningAction(null);
+        setRebindError(null);
+      } else {
+        setRebindError(`"${e.key}" is reserved and cannot be bound.`);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [listeningAction, engine]);
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-3 sm:p-5">
@@ -102,29 +230,143 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
         <div className="p-5 overflow-y-auto flex-1 flex flex-col gap-4">
           {tab === 'graphics' && (
             <>
-              <div className="acrylic-card p-4 flex flex-col gap-2">
-                <div className="text-xs font-bold uppercase tracking-wider text-[#ffd08a]">
-                  Render Quality Preset
+              <div className="acrylic-card p-4 flex flex-col gap-3">
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wider text-[#ffd08a] mb-2">
+                    Render Quality Preset
+                  </div>
+                  <div className="grid grid-cols-4 gap-2">
+                    {QUALITY_PRESET_ORDER.map((q: QualityPreset) => (
+                      <button
+                        key={q}
+                        type="button"
+                        data-testid={`preset-${q}`}
+                        onClick={() => engine.setQualityPreset(q)}
+                        className={`py-2 text-xs font-bold uppercase border cursor-pointer ${
+                          snap.settings.qualityPreset === q
+                            ? 'bg-[#7fe6ff] text-[#090b10] border-[#7fe6ff]'
+                            : 'bg-white/5 text-slate-200 border-white/15 hover:border-white/35'
+                        }`}
+                      >
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1.5">
+                    Gates shadow map resolution, render scale, antialiasing, anisotropic filtering, rearview mirror (High/Ultra), and post-processing.
+                  </p>
                 </div>
-                <div className="grid grid-cols-3 gap-2">
-                  {(['low', 'medium', 'high'] as QualityPreset[]).map((q) => (
-                    <button
-                      key={q}
-                      type="button"
-                      onClick={() => engine.setQualityPreset(q)}
-                      className={`py-2 text-xs font-bold uppercase border cursor-pointer ${
-                        save.qualityPreset === q
-                          ? 'bg-[#7fe6ff] text-[#090b10] border-[#7fe6ff]'
-                          : 'bg-white/5 text-slate-200 border-white/15 hover:border-white/35'
-                      }`}
+
+                <div>
+                  <div className="flex justify-between text-xs uppercase tracking-wider text-slate-300 mb-1">
+                    <span>Render Scale</span>
+                    <span className="font-mono-num text-[#ffd08a]">
+                      {Math.round(snap.settings.renderScale * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={RENDER_SCALE_MIN}
+                    max={RENDER_SCALE_MAX}
+                    step={0.05}
+                    value={snap.settings.renderScale}
+                    aria-label="Render Scale"
+                    onChange={(e) => engine.setRenderScale(Number(e.target.value))}
+                    className="w-full accent-[#ff7a1a] cursor-pointer"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-xs uppercase tracking-wider text-slate-300 mb-1">
+                    <span>Tone Mapping Exposure</span>
+                    <span className="font-mono-num text-[#ffd08a]">
+                      {snap.settings.exposure.toFixed(2)}x
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={EXPOSURE_MIN}
+                    max={EXPOSURE_MAX}
+                    step={0.05}
+                    value={snap.settings.exposure}
+                    aria-label="Tone Mapping Exposure"
+                    onChange={(e) => engine.setExposure(Number(e.target.value))}
+                    className="w-full accent-[#ff7a1a] cursor-pointer"
+                  />
+                </div>
+
+                <div>
+                  <div className="text-xs uppercase tracking-wider text-slate-300 mb-1.5">
+                    Antialiasing
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {(
+                      [
+                        { id: 'auto', label: 'Auto' },
+                        { id: 'none', label: 'Off' },
+                        { id: 'smaa', label: 'SMAA' },
+                        { id: 'msaa4', label: 'MSAA 4x' },
+                      ] as Array<{ id: AntiAliasMode; label: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => engine.setAaMode(opt.id)}
+                        className={`py-1.5 text-[11px] font-bold uppercase border cursor-pointer ${
+                          snap.settings.aaMode === opt.id
+                            ? 'bg-[#ff7a1a] text-[#090b10] border-[#ffd08a]'
+                            : 'bg-white/5 text-slate-200 border-white/15 hover:border-white/35'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="acrylic-card p-4 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-bold uppercase tracking-wider text-[#ffd08a]">
+                    Post-Processing Pipeline
+                  </div>
+                  <label className="flex items-center gap-2 text-xs font-bold uppercase text-white cursor-pointer">
+                    <span>{snap.settings.postFx.enabled ? 'On' : 'Off'}</span>
+                    <input
+                      type="checkbox"
+                      data-testid="toggle-postfx-enabled"
+                      checked={snap.settings.postFx.enabled}
+                      onChange={(e) => engine.setPostFxOption({ enabled: e.target.checked })}
+                      className="w-4 h-4 accent-[#7fe6ff] cursor-pointer"
+                    />
+                  </label>
+                </div>
+                <div className={`grid grid-cols-2 gap-2 ${snap.settings.postFx.enabled ? '' : 'opacity-45 pointer-events-none'}`}>
+                  {(
+                    [
+                      { key: 'bloom', label: 'Bloom (Lights & Nitro)' },
+                      { key: 'colorGrade', label: 'Color Grade' },
+                      { key: 'vignette', label: 'Vignette' },
+                      { key: 'filmGrain', label: 'Film Grain' },
+                      { key: 'speedBlur', label: 'Radial Speed Blur' },
+                      { key: 'fovKick', label: 'Nitrous FOV Kick' },
+                    ] as const
+                  ).map((fx) => (
+                    <label
+                      key={fx.key}
+                      className="flex items-center justify-between gap-2 bg-white/5 border border-white/10 px-2.5 py-2 text-[11px] text-slate-200 cursor-pointer"
                     >
-                      {q}
-                    </button>
+                      <span>{fx.label}</span>
+                      <input
+                        type="checkbox"
+                        data-testid={`toggle-postfx-${fx.key}`}
+                        checked={snap.settings.postFx[fx.key]}
+                        onChange={(e) => engine.setPostFxOption({ [fx.key]: e.target.checked })}
+                        className="w-3.5 h-3.5 accent-[#7fe6ff] cursor-pointer"
+                      />
+                    </label>
                   ))}
                 </div>
-                <p className="text-[11px] text-slate-400">
-                  Controls dynamic shadow maps, streetlight point-light pooling, LOD draw distances, and wavetable engine voices.
-                </p>
               </div>
 
               <div className="acrylic-card p-4 flex flex-col gap-3">
@@ -221,7 +463,7 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                         : 'bg-white/5 border-white/20 text-white hover:border-[#7fe6ff]'
                     }`}
                   >
-                    {snap.muted ? 'Audio Muted [M]' : 'Audio Active [M]'}
+                    {snap.muted ? 'Audio Muted' : 'Audio Active'}
                   </button>
                   <button
                     type="button"
@@ -399,16 +641,116 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                 </div>
               </div>
 
-              <div className="acrylic-card p-4 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {KEY_BINDINGS.map((b) => (
-                  <div
-                    key={b.keys}
-                    className="flex items-center justify-between gap-2 bg-white/5 border border-white/10 px-2.5 py-1.5 text-[11px]"
+              <div className="acrylic-card p-4 flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold uppercase tracking-wider text-[#ffd08a]">
+                      Keyboard Bindings
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      Click any action key to rebind. Esc cancels. Saved separately from career save.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="reset-keybinds-btn"
+                    onClick={() => {
+                      engine.resetKeyBindings();
+                      setListeningAction(null);
+                      setConflict(null);
+                      setRebindError(null);
+                    }}
+                    className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider bg-white/10 hover:bg-white/20 border border-white/20 text-white cursor-pointer"
                   >
-                    <span className="font-mono-num font-bold text-[#ffd08a]">{b.keys}</span>
-                    <span className="text-slate-200 text-right">{b.action}</span>
+                    Reset to Defaults
+                  </button>
+                </div>
+
+                {rebindError && (
+                  <div className="px-3 py-2 bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200">
+                    {rebindError}
+                  </div>
+                )}
+
+                {conflict && (
+                  <div
+                    data-testid="keybind-conflict-banner"
+                    className="px-3 py-2.5 bg-amber-950/70 border border-amber-400/60 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-100"
+                  >
+                    <span>
+                      <strong className="font-mono-num text-[#ffd08a]">
+                        [{formatKeyLabel(conflict.key.toLowerCase())}]
+                      </strong>{' '}
+                      is already bound to <strong>{ACTION_LABEL_MAP[conflict.conflictAction]}</strong>.
+                      Swap keys with <strong>{ACTION_LABEL_MAP[conflict.action]}</strong>?
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="keybind-swap-btn"
+                        onClick={() => {
+                          engine.setKeyBinding(conflict.action, conflict.key, true);
+                          setConflict(null);
+                        }}
+                        className="px-2.5 py-1 bg-[#ff7a1a] hover:bg-[#ff9442] text-[#090b10] font-bold uppercase text-[10px] cursor-pointer"
+                      >
+                        Swap Keys
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConflict(null)}
+                        className="px-2.5 py-1 bg-white/10 hover:bg-white/20 text-white font-bold uppercase text-[10px] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {CONTROL_CATEGORIES.map((category) => (
+                  <div key={category} className="flex flex-col gap-1.5">
+                    <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#7fe6ff]">
+                      {category}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {KEY_ACTION_META.filter((m) => m.category === category).map((meta) => {
+                        const isListening = listeningAction === meta.id;
+                        return (
+                          <button
+                            key={meta.id}
+                            type="button"
+                            data-testid={`rebind-${meta.id}`}
+                            onClick={() => {
+                              setConflict(null);
+                              setRebindError(null);
+                              setListeningAction(isListening ? null : meta.id);
+                            }}
+                            className={`flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] border text-left cursor-pointer ${
+                              isListening
+                                ? 'bg-[#ff7a1a]/25 border-[#ffd08a] text-white'
+                                : 'bg-white/5 border-white/10 hover:border-white/35 text-slate-200'
+                            }`}
+                          >
+                            <span className="truncate">{meta.label}</span>
+                            <span
+                              className={`font-mono-num font-bold shrink-0 px-1.5 py-0.5 border text-[10px] ${
+                                isListening
+                                  ? 'bg-[#ff7a1a] text-[#090b10] border-[#ffd08a]'
+                                  : 'bg-black/35 text-[#ffd08a] border-white/15'
+                              }`}
+                            >
+                              {isListening ? 'Press Key...' : formatKeyLabel(kb[meta.id])}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 ))}
+
+                <div className="flex items-center justify-between gap-2 bg-white/5 border border-white/10 px-2.5 py-1.5 text-[10px] text-slate-400">
+                  <span>Reserved Fixed Keys: Esc (Close/Cancel), Enter (Confirm), F4 (Debug Telemetry)</span>
+                </div>
               </div>
             </>
           )}
@@ -416,6 +758,60 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
           {tab === 'gameplay' && (
             <>
               <div className="acrylic-card p-4 flex flex-col gap-3">
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wider text-[#ffd08a] mb-1.5">
+                    Transmission (All Modes Outside Drag)
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(
+                      [
+                        { id: 'auto', label: 'Automatic (Default)' },
+                        { id: 'manual', label: `Manual (${shiftUpLabel} / ${shiftDownLabel})` },
+                      ] as Array<{ id: TransmissionMode; label: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`transmission-option-${opt.id}`}
+                        onClick={() => engine.setTransmission(opt.id)}
+                        className={`py-1.5 text-xs font-bold uppercase border cursor-pointer ${
+                          snap.settings.transmission === opt.id
+                            ? 'bg-[#ff7a1a] text-[#090b10] border-[#ffd08a]'
+                            : 'bg-white/5 text-slate-300 border-white/15 hover:border-white/35'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    Manual mode uses {shiftUpLabel}/{shiftDownLabel} shifting with a rev limiter and HUD shift prompt; Drag always stays manual.
+                  </p>
+                </div>
+
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wider text-[#ffd08a] mb-1.5">
+                    Camera View [{cycleCamLabel}]
+                  </div>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {CAMERA_VIEW_ORDER.map((view: CameraViewMode) => (
+                      <button
+                        key={view}
+                        type="button"
+                        data-testid={`camera-option-${view}`}
+                        onClick={() => engine.setCameraView(view)}
+                        className={`py-1.5 px-1 text-[10px] font-bold uppercase border cursor-pointer ${
+                          snap.settings.cameraView === view
+                            ? 'bg-[#7fe6ff] text-[#090b10] border-[#7fe6ff]'
+                            : 'bg-white/5 text-slate-300 border-white/15 hover:border-white/35'
+                        }`}
+                      >
+                        {CAMERA_VIEW_LABELS[view]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div>
                   <div className="text-xs font-bold uppercase tracking-wider text-[#ffd08a] mb-1.5">
                     Traffic Density
@@ -521,6 +917,120 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                     className="w-full px-3 py-1.5 bg-black/40 border border-white/20 text-xs text-white focus:outline-none focus:border-[#7fe6ff]"
                   />
                 </div>
+              </div>
+
+              <div className="acrylic-card p-4 flex flex-col gap-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold uppercase tracking-wider text-[#ffd08a]">
+                      Save Data (JSON · v{save.version})
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Export or import your full career save without altering the save format.
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    data-testid="export-save-btn"
+                    onClick={handleExportSave}
+                    className="py-2 bg-[#7fe6ff]/15 hover:bg-[#7fe6ff]/30 border border-[#7fe6ff]/50 text-[#7fe6ff] text-xs font-bold uppercase cursor-pointer"
+                  >
+                    Export Save
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="import-save-btn"
+                    onClick={() => importInputRef.current?.click()}
+                    className="py-2 bg-[#ff7a1a]/15 hover:bg-[#ff7a1a]/30 border border-[#ff7a1a]/50 text-[#ffd08a] text-xs font-bold uppercase cursor-pointer"
+                  >
+                    Import Save
+                  </button>
+                  <input
+                    ref={importInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    data-testid="import-save-input"
+                    onChange={(e) => void handleImportFileChange(e)}
+                    className="hidden"
+                  />
+                </div>
+
+                {pendingImport && (
+                  <div
+                    data-testid="save-import-confirm"
+                    className="p-3 bg-amber-950/60 border border-amber-400/60 flex flex-col gap-2 text-xs text-amber-100"
+                  >
+                    <div className="font-bold uppercase tracking-wider text-[#ffd08a]">
+                      Overwrite Current Save?
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                      <div className="bg-black/30 border border-white/10 p-2">
+                        <div className="text-slate-400 uppercase text-[10px]">Current Save</div>
+                        <div className="text-white font-semibold">{currentSummary.playerName}</div>
+                        <div className="font-mono-num text-slate-300">
+                          ${currentSummary.cash.toLocaleString()} · {currentSummary.ownedCars} cars · BL {currentSummary.blacklistDefeated}
+                        </div>
+                      </div>
+                      <div className="bg-black/30 border border-[#7fe6ff]/30 p-2">
+                        <div className="text-[#7fe6ff] uppercase text-[10px]">
+                          Incoming Save (v{pendingImport.sourceVersion}
+                          {pendingImport.migrated ? ` → v${pendingImport.save.version}` : ''})
+                        </div>
+                        <div className="text-white font-semibold">{pendingImport.summary.playerName}</div>
+                        <div className="font-mono-num text-slate-200">
+                          ${pendingImport.summary.cash.toLocaleString()} · {pendingImport.summary.ownedCars} cars · BL {pendingImport.summary.blacklistDefeated}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid="save-import-confirm-btn"
+                        onClick={handleConfirmImport}
+                        className="px-3 py-1.5 bg-[#ff7a1a] hover:bg-[#ff9442] text-[#090b10] font-bold uppercase text-[11px] cursor-pointer"
+                      >
+                        Overwrite Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingImport(null)}
+                        className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white font-bold uppercase text-[11px] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {saveNotice && (
+                  <div
+                    data-testid={saveNotice.kind === 'error' ? 'save-import-error' : 'save-import-success'}
+                    className={`px-3 py-2 border text-xs ${
+                      saveNotice.kind === 'error'
+                        ? 'bg-rose-950/60 border-rose-500/40 text-rose-200'
+                        : 'bg-emerald-950/50 border-emerald-400/40 text-emerald-200'
+                    }`}
+                  >
+                    {saveNotice.text}
+                  </div>
+                )}
+
+                {desktopSavePath && (
+                  <div className="bg-black/35 border border-white/10 px-2.5 py-2 text-[11px]">
+                    <div className="text-slate-400 uppercase tracking-wider text-[10px] mb-0.5">
+                      Desktop App-Data Save File
+                    </div>
+                    <div
+                      data-testid="electron-save-path"
+                      className="font-mono-num text-[#7fe6ff] break-all select-all"
+                    >
+                      {desktopSavePath}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="acrylic-card p-4 flex flex-col gap-2">

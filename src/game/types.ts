@@ -12,6 +12,7 @@ export type GameScreenState =
   | 'rapsheet'
   | 'playing'
   | 'paused'
+  | 'photomode'
   | 'finale';
 
 export type CopVariant =
@@ -85,7 +86,8 @@ export type EventType =
   | 'speedtrap'
   | 'tollbooth'
   | 'knockout'
-  | 'drag';
+  | 'drag'
+  | 'drift';
 
 export type CarSilhouette =
   | 'compact'
@@ -121,7 +123,32 @@ export type EngineSoundType =
 
 export type TrafficDensity = 'low' | 'medium' | 'high';
 
-export type QualityPreset = 'low' | 'medium' | 'high';
+export type QualityPreset = 'low' | 'medium' | 'high' | 'ultra';
+
+export type AntiAliasMode = 'auto' | 'none' | 'smaa' | 'msaa4';
+export type ResolvedAntiAliasMode = 'none' | 'smaa' | 'msaa4';
+
+export interface PostFxSettings {
+  enabled: boolean;
+  bloom: boolean;
+  colorGrade: boolean;
+  vignette: boolean;
+  filmGrain: boolean;
+  speedBlur: boolean;
+  fovKick: boolean;
+}
+
+export interface GraphicsPresetSpec {
+  renderScale: number;
+  shadowMapSize: number;
+  aaMode: ResolvedAntiAliasMode;
+  mirrorEnabled: boolean;
+  anisotropyCap: number;
+  bloomStrength: number;
+  bloomThreshold: number;
+  bloomRadius: number;
+  postFx: PostFxSettings;
+}
 
 export type SignalColor = 'green' | 'yellow' | 'red' | 'none';
 
@@ -257,27 +284,40 @@ export interface TuningConfig {
   nitrousMix: number;
 }
 
+export type PaintFinish = 'gloss' | 'matte' | 'metallic' | 'pearlescent' | 'chrome';
+export type RimSizeInches = 17 | 18 | 19 | 20;
+
 export interface CarVisualConfig {
   bodyKit: number;
   spoiler: number;
   hood: number;
   roofScoop: number;
   rimColor: number;
+  rimSizeIn: RimSizeInches;
   tint: number;
   vinyl: number;
   decal: number;
   gaugeStyle: number;
 }
 
-export interface SaveState {
-  cash: number;
+export interface CarBuildConfig {
   up: [number, number, number, number];
+  pc: number;
+  paintColor: number | null;
+  paintFinish: PaintFinish;
+  ug: number;
+  wc: number;
+  tuning: TuningConfig;
+  visuals: CarVisualConfig;
+}
+
+export interface SaveState {
+  version: number;
+  cash: number;
   own: number[];
   sel: number;
   bl: number[];
-  pc: number;
-  ug: number;
-  wc: number;
+  carBuilds: Record<string, CarBuildConfig>;
   mk: number;
   sk: number[];
   ip: number[];
@@ -288,8 +328,7 @@ export interface SaveState {
   ms: number;
   prologueDone: boolean;
   finaleDone: boolean;
-  tuning: TuningConfig;
-  visuals: CarVisualConfig;
+  modeChosen: boolean;
   challengesDone: number[];
   eventsWon: number;
   pursuitsEvaded: number;
@@ -333,9 +372,11 @@ export interface CarComputedStats {
   hd: number;
   nm: number;
   paintHex: number;
+  paintFinish: PaintFinish;
   underglowHex: number;
   wheelStyle: WheelStyle;
   rimColorHex: number;
+  rimSizeIn: RimSizeInches;
   rideOffsetY: number;
 }
 
@@ -370,10 +411,18 @@ export interface MusicStatus {
 export interface GpsTarget {
   id: string;
   name: string;
-  kind: PlaceKind | 'event' | 'finale' | 'landmark';
+  kind: PlaceKind | 'event' | 'finale' | 'landmark' | 'waypoint' | 'repair' | 'hiding' | 'rival';
   x: number;
   z: number;
   dist: number;
+}
+
+export interface RaceStandingEntry {
+  pos: number;
+  name: string;
+  stat: string;
+  isPlayer?: boolean;
+  out?: boolean;
 }
 
 export interface RaceResultSnapshot {
@@ -382,6 +431,7 @@ export interface RaceResultSnapshot {
   timeText: string;
   payoutText: string;
   isEliminated?: boolean;
+  standings?: RaceStandingEntry[];
 }
 
 export interface ArrestSnapshot {
@@ -458,8 +508,16 @@ export interface DebugProofSnapshot {
   worldRenderTris: number;
   vehicleRenderCalls: number;
   vehicleRenderTris: number;
+  vehLod0AvgCalls: number;
+  vehLod1AvgCalls: number;
+  vehLod2AvgCalls: number;
+  vehLod0Count: number;
+  vehLod1Count: number;
+  vehLod2Count: number;
   curbSidewalkCalls: number;
   curbSidewalkTris: number;
+  streetPropsCalls: number;
+  streetPropsTris: number;
   musicSummary: string;
 }
 
@@ -477,8 +535,115 @@ export interface MyMusicSnapshot {
   ducked: boolean;
 }
 
+export type CarSheetCameraPreset = 'orbit' | 'side' | 'front' | 'rear';
+
+export interface CarSheetDebugState {
+  active: boolean;
+  index: number;
+  total: number;
+  carId: string;
+  label: string;
+  category: 'player' | 'civilian' | 'police';
+  silhouette: string;
+  camPreset: CarSheetCameraPreset;
+  table: {
+    length: number;
+    width: number;
+    height: number;
+    wheelbase: number;
+    frontOverhang: number;
+    rearOverhang: number;
+    track: number;
+    rideHeight: number;
+    wheelRadius: number;
+    rimRadius: number;
+    tireWidth: number;
+    tireProfilePct: number;
+  };
+  measured: {
+    length: number;
+    width: number;
+    height: number;
+    lengthDeltaPct: number;
+    widthDeltaPct: number;
+    heightDeltaPct: number;
+    maxDeltaPct: number;
+  } | null;
+}
+
+export type CameraViewMode = 'near' | 'far' | 'hood' | 'bumper' | 'cockpit';
+export type TransmissionMode = 'auto' | 'manual';
+
+export type KeyActionId =
+  | 'throttle'
+  | 'brake'
+  | 'steerLeft'
+  | 'steerRight'
+  | 'nitro'
+  | 'handbrake'
+  | 'speedBreaker'
+  | 'shiftUp'
+  | 'shiftDown'
+  | 'cycleCamera'
+  | 'lookBack'
+  | 'photoMode'
+  | 'headlightsDuel'
+  | 'enterShop'
+  | 'garage'
+  | 'worldMap'
+  | 'events'
+  | 'nextTrack'
+  | 'pause'
+  | 'lapsDown'
+  | 'lapsUp'
+  | 'catchUp';
+
+export type KeyBindingMap = Record<KeyActionId, string>;
+
+export type PhotoFilterPreset = 'none' | 'noir' | 'sunset' | 'cyber' | 'vintage';
+
+export interface PhotoModeSnapshot {
+  fov: number;
+  clockHour: number;
+  clockLabel: string;
+  filterPreset: PhotoFilterPreset;
+  vignette: number;
+  saturation: number;
+  contrast: number;
+  warmth: number;
+  lastSavedFilename: string | null;
+}
+
+export interface GameSettings {
+  cameraView: CameraViewMode;
+  transmission: TransmissionMode;
+  keyBindings: KeyBindingMap;
+  qualityPreset: QualityPreset;
+  renderScale: number;
+  exposure: number;
+  aaMode: AntiAliasMode;
+  postFx: PostFxSettings;
+}
+
+export interface MirrorViewportRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface DebugTelemetryState {
   open: boolean;
+  fps: number;
+  frameTimeMs: number;
+  renderTimeMs: number;
+  postFxEnabled: boolean;
+  activeAaMode: ResolvedAntiAliasMode;
+  renderScale: number;
+  shadowMapSize: number;
+  exposure: number;
+  assetsLoaded: string[];
+  assetsFailed: string[];
   timeScaleClock: 1 | 10 | 60;
   showAiDebug: boolean;
   showLampAudit: boolean;
@@ -488,6 +653,7 @@ export interface DebugTelemetryState {
   activeVehicleTris: number;
   selectedSoundTest: EngineSoundType;
   garagePreviewBody?: string | null;
+  carSheet?: CarSheetDebugState | null;
   proof: DebugProofSnapshot;
 }
 
@@ -538,9 +704,18 @@ export interface HudSnapshot {
   rpmRatio: number;
   drafting: boolean;
   driftScore: number;
+  driftChain: number;
+  driftEventScore: number;
+  driftInSection: boolean;
+  driftGoldTarget: number;
+  driftSilverTarget: number;
+  driftBronzeTarget: number;
+  tireBlown: boolean;
   dragGear: number;
   dragRpmRatio: number;
   dragShiftBoost: boolean;
+  dragLane: 0 | 1;
+  dragRedlineRatio: number;
   laps: number;
   difficulty: number;
   catchUp: boolean;
@@ -549,11 +724,21 @@ export interface HudSnapshot {
   music: MusicStatus;
   myMusic: MyMusicSnapshot;
   gpsTarget: GpsTarget | null;
+  gpsRoutePoints: Array<[number, number]> | null;
+  gpsRouteDistM: number | null;
+  activeRaceMap: {
+    waypoints: Array<[number, number, RoadLevel]>;
+    currentIdx: number;
+    lap: number;
+    totalLaps: number;
+  } | null;
+  racerPos: { x: number; z: number; name: string } | null;
   nearbyPlace: WorldPlace | null;
   nearbyLandmark: LandmarkSpec | null;
   gaugeStyle: number;
   playerX: number;
   playerZ: number;
+  playerHeading: number;
   gamepad: GamepadStatus;
   markerPicker: MarkerPickerState | null;
   toast: ToastMessage | null;
@@ -575,7 +760,32 @@ export interface HudSnapshot {
   highBeamsOn: boolean;
   hudVisible: boolean;
   hudSecondaryFaded: boolean;
+  cameraView: CameraViewMode;
+  cameraLabel: string;
+  lookingBack: boolean;
+  mirrorVisible: boolean;
+  mirrorRect: MirrorViewportRect | null;
+  transmission: TransmissionMode;
+  shiftHint: 'up' | 'down' | null;
+  revLimiterActive: boolean;
+  photoMode: PhotoModeSnapshot | null;
   racerEncounter: StreetRacerHudState | null;
   debug: DebugTelemetryState;
+  settings: GameSettings;
   save: SaveState;
+}
+
+export interface RedlineDesktopBridge {
+  isDesktop: true;
+  readSaveSync: (key: string) => string | null;
+  writeSave: (key: string, value: string) => Promise<boolean>;
+  toggleFullscreen: () => Promise<boolean>;
+  isFullscreen: () => Promise<boolean>;
+  getUserDataPath: () => Promise<string>;
+}
+
+declare global {
+  interface Window {
+    redlineDesktop?: RedlineDesktopBridge;
+  }
 }

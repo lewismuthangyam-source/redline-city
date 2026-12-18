@@ -65,6 +65,7 @@ export function canScheduleRoadblock(
 export function computeCopSightRange(
   nightFactor: number,
   headlightsOn: boolean,
+  // TODO(Phase 3): wire inRain once weather system is implemented.
   inRain = false,
 ): number {
   const nf = Math.max(0, Math.min(1, nightFactor));

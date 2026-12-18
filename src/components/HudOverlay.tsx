@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { BLACKLIST, EVENT_LABELS, NAMED_ROUTES } from '../game/constants';
 import type { RedlineEngine } from '../game/engine';
 import { isRivalChallengeReady, nextBlacklistChallenge } from '../game/rules';
+import { formatKeyLabel } from '../game/settings';
+import { boroughAt } from '../game/terrain';
 import type { EventType, HudSnapshot } from '../game/types';
 
 interface HudOverlayProps {
@@ -23,6 +25,7 @@ const QUICK_EVENTS: Array<{ id: EventType; label: string }> = [
   { id: 'drag', label: 'Drag' },
   { id: 'speedtrap', label: 'Speedtrap' },
   { id: 'tollbooth', label: 'Tollbooth' },
+  { id: 'drift', label: 'Drift' },
 ];
 
 export const HudOverlay: React.FC<HudOverlayProps> = ({
@@ -58,6 +61,23 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
   const nextBl = nextBlacklistChallenge(snap.save);
   const nextBlReady = nextBl ? isRivalChallengeReady(snap.save, nextBl.rivalIndex) : false;
+  const kb = snap.settings.keyBindings;
+  const kNitro = formatKeyLabel(kb.nitro);
+  const kBreaker = formatKeyLabel(kb.speedBreaker);
+  const kLights = formatKeyLabel(kb.headlightsDuel);
+  const kEvents = formatKeyLabel(kb.events);
+  const kMap = formatKeyLabel(kb.worldMap);
+  const kGarage = formatKeyLabel(kb.garage);
+  const kPause = formatKeyLabel(kb.pause);
+  const kNextTrack = formatKeyLabel(kb.nextTrack);
+  const kEnterShop = formatKeyLabel(kb.enterShop);
+  const kCam = formatKeyLabel(kb.cycleCamera);
+  const kLookBack = formatKeyLabel(kb.lookBack);
+  const kShiftUp = formatKeyLabel(kb.shiftUp);
+  const kShiftDown = formatKeyLabel(kb.shiftDown);
+  const kLeft = formatKeyLabel(kb.steerLeft);
+  const kRight = formatKeyLabel(kb.steerRight);
+  const kPhoto = formatKeyLabel(kb.photoMode);
 
   const sirenStyle: React.CSSProperties =
     snap.sirenAlpha > 0.01
@@ -98,7 +118,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               onClick={() => engine.dismissArrest()}
               className="mt-2 px-5 py-1.5 bg-rose-500 hover:bg-rose-400 text-[#090b10] font-display text-base font-bold uppercase tracking-wider cursor-pointer"
             >
-              Continue [Space]
+              Continue [{kNitro}]
             </button>
           </div>
         )}
@@ -141,6 +161,24 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         />
       )}
 
+      {/* Rearview Mirror Frame (aligned pixel-for-pixel to WebGL scissor rect) */}
+      {snap.mirrorVisible && snap.mirrorRect && (
+        <div
+          data-testid="rearview-mirror-frame"
+          className="fixed pointer-events-none border border-white/45 shadow-[0_6px_22px_rgba(0,0,0,0.7)]"
+          style={{
+            left: snap.mirrorRect.x,
+            bottom: snap.mirrorRect.y,
+            width: snap.mirrorRect.w,
+            height: snap.mirrorRect.h,
+          }}
+        >
+          <div className="absolute -bottom-4 left-1/2 -translate-x-1/2 px-1.5 py-0.2 bg-[#090b10]/85 border border-white/20 text-[8px] font-bold uppercase tracking-[0.2em] text-[#7fe6ff]">
+            Rearview
+          </div>
+        </div>
+      )}
+
       {/* TOP BAR */}
       <div className="absolute top-2.5 left-2.5 right-2.5 sm:top-3 sm:left-3 sm:right-3 flex items-start justify-between gap-2">
         {/* TOP-LEFT: Combined Cash, Location, Clock, Lights & Minimap */}
@@ -163,7 +201,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               {snap.clockLabel}
             </span>
             <span
-              title="Toggle High Beams [L]"
+              title={`Toggle High Beams [${kLights}]`}
               className={`px-1 py-0.5 text-[8px] font-bold uppercase border ${
                 snap.highBeamsOn
                   ? 'bg-[#7fe6ff]/25 border-[#7fe6ff] text-[#7fe6ff]'
@@ -187,19 +225,56 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             )}
           </div>
 
-          <div className="acrylic-panel w-[92px] h-[92px] sm:w-[132px] sm:h-[132px] p-1">
-            <canvas
-              ref={minimapRef}
-              width={136}
-              height={136}
-              className="w-full h-full block"
-              aria-label="City minimap"
-            />
+          <div className="relative w-[108px] h-[108px] sm:w-[144px] sm:h-[144px] flex flex-col items-center">
+            <div
+              className={`w-full h-full rounded-full overflow-hidden shadow-[0_8px_24px_rgba(0,0,0,0.72)] bg-[#070a11]/90 border-2 ${
+                snap.heat > 0
+                  ? snap.cooldownActive
+                    ? snap.isHidden
+                      ? 'border-[#6fd16f]'
+                      : 'border-[#7fe6ff]'
+                    : 'border-rose-500/80'
+                  : 'border-white/25'
+              }`}
+            >
+              <canvas
+                ref={minimapRef}
+                data-testid="minimap-canvas"
+                width={144}
+                height={144}
+                className="w-full h-full block rounded-full"
+                aria-label="City minimap"
+              />
+            </div>
+            {snap.heat > 0 && (
+              <div
+                className={`mt-1 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider border ${
+                  snap.cooldownActive
+                    ? snap.isHidden
+                      ? 'bg-[#0b1f16]/90 border-[#6fd16f]/70 text-[#6fd16f]'
+                      : 'bg-[#091c26]/90 border-[#7fe6ff]/70 text-[#7fe6ff]'
+                    : 'bg-[#280b12]/90 border-rose-500/70 text-rose-300'
+                }`}
+              >
+                {snap.cooldownActive
+                  ? snap.isHidden
+                    ? `Hidden ${snap.cooldownSec}s`
+                    : `Evading ${snap.cooldownSec}s`
+                  : 'Pursuit Active'}
+              </div>
+            )}
           </div>
         </div>
 
         {/* TOP-CENTER: Unified NFS MW Pursuit Bar, Finale & Active Race */}
-        <div className="hidden md:flex flex-col items-center gap-1 max-w-md text-center">
+        <div
+          className="hidden md:flex flex-col items-center gap-1 max-w-md text-center"
+          style={
+            snap.mirrorVisible && snap.mirrorRect
+              ? { marginTop: snap.mirrorRect.h + 16 }
+              : undefined
+          }
+        >
           {snap.finaleActive && (
             <div className="acrylic-bar border-[#d4af37]/70 px-3.5 py-1 text-center">
               <div className="text-[10px] font-bold uppercase tracking-[0.22em] text-[#d4af37]">
@@ -292,6 +367,22 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 </div>
               )}
               <div>{snap.raceStatusText}</div>
+              {snap.raceType === 'drift' && (
+                <div className="flex items-center justify-center gap-2 mt-0.5 text-[10px]">
+                  <span className="text-[#ffd08a]">
+                    Score {snap.driftEventScore.toLocaleString()}
+                  </span>
+                  <span className="text-slate-400">·</span>
+                  <span className="text-[#ff9a3a]">
+                    Chain {snap.driftChain}x
+                  </span>
+                  {snap.driftInSection && (
+                    <span className="px-1.5 py-0.2 bg-[#38bdf8]/25 border border-[#38bdf8]/70 text-[#7fe6ff]">
+                      DRIFT ZONE
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           )}
           {snap.racerEncounter?.active && (
@@ -310,7 +401,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   onClick={() => engine.acceptStreetRacerDuel()}
                   className="pointer-events-auto text-[11px] font-bold uppercase tracking-wider text-[#7fe6ff] hover:text-white cursor-pointer"
                 >
-                  {snap.racerEncounter.name} ({snap.racerEncounter.carName}) — Press [L] or Click to Duel ({snap.racerEncounter.timeLeft}s)
+                  {snap.racerEncounter.name} ({snap.racerEncounter.carName}) — Press [{kLights}] or Click to Duel ({snap.racerEncounter.timeLeft}s)
                 </button>
               ) : (
                 <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-300">
@@ -338,7 +429,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                     : 'acrylic-bar text-white hover:border-[#ff7a1a]'
                 }`}
               >
-                Events<span className="hidden sm:inline"> [R]</span>
+                Events<span className="hidden sm:inline"> [{kEvents}]</span>
               </button>
             )}
             <button
@@ -350,18 +441,31 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               }}
               className="acrylic-bar px-2 py-1 sm:px-2.5 sm:py-1.5 text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#7fe6ff] hover:border-[#7fe6ff] cursor-pointer"
             >
-              Map<span className="hidden sm:inline"> [Tab]</span>
+              Map<span className="hidden sm:inline"> [{kMap}]</span>
             </button>
             <button
               type="button"
               tabIndex={-1}
+              data-testid="hud-garage-btn"
               onClick={(e) => {
                 e.currentTarget.blur();
                 onOpenGarage();
               }}
               className="acrylic-bar px-2 py-1 sm:px-2.5 sm:py-1.5 text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-white hover:border-[#ff7a1a] cursor-pointer"
             >
-              Garage<span className="hidden sm:inline"> [G]</span>
+              Garage<span className="hidden sm:inline"> [{kGarage}]</span>
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-photo-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                engine.enterPhotoMode();
+              }}
+              className="acrylic-bar px-2 py-1 sm:px-2.5 sm:py-1.5 text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#ffd08a] hover:border-[#ffd08a] cursor-pointer"
+            >
+              Photo<span className="hidden sm:inline"> [{kPhoto}]</span>
             </button>
             <button
               type="button"
@@ -373,7 +477,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               aria-label={snap.muted ? 'Unmute sound' : 'Mute sound'}
               className="acrylic-bar px-2 py-1 sm:px-2.5 sm:py-1.5 text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-white hover:border-[#ff7a1a] cursor-pointer"
             >
-              {snap.muted ? 'Muted' : 'Audio'}<span className="hidden sm:inline"> [M]</span>
+              {snap.muted ? 'Muted' : 'Audio'}
             </button>
             <button
               type="button"
@@ -384,7 +488,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               }}
               className="acrylic-bar px-2 py-1 sm:px-2.5 sm:py-1.5 text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-white hover:border-[#ff7a1a] cursor-pointer"
             >
-              Pause<span className="hidden sm:inline"> [P]</span>
+              Pause<span className="hidden sm:inline"> [{kPause}]</span>
             </button>
           </div>
 
@@ -414,7 +518,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               <button
                 type="button"
                 onClick={() => engine.skipRadioTrack()}
-                title="Next Track [N]"
+                title={`Next Track [${kNextTrack}]`}
                 className="px-1.5 py-0.5 bg-white/10 hover:bg-white/20 text-white cursor-pointer"
               >
                 ⏭
@@ -433,11 +537,18 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           {/* GPS Route or Checkpoint */}
           {snap.gpsTarget ? (
             <div className="pointer-events-auto flex items-center gap-2 acrylic-bar border-[#7fe6ff]/50 px-2.5 py-1 font-mono-num text-[10px] sm:text-[11px] text-[#7fe6ff]">
-              <span>GPS: {snap.gpsTarget.name} ({snap.gpsTarget.dist} m)</span>
+              <span>
+                GPS: {snap.gpsTarget.name} (
+                {(snap.gpsRouteDistM ?? snap.gpsTarget.dist) >= 1000
+                  ? `${((snap.gpsRouteDistM ?? snap.gpsTarget.dist) / 1000).toFixed(2)} km`
+                  : `${snap.gpsRouteDistM ?? snap.gpsTarget.dist} m`}
+                )
+              </span>
               {snap.gpsTarget.kind !== 'finale' && (
                 <button
                   type="button"
                   onClick={() => engine.setGpsTarget(null)}
+                  aria-label="Clear GPS route"
                   className="text-slate-300 hover:text-white cursor-pointer font-bold"
                 >
                   ×
@@ -547,20 +658,28 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   Named City Routes (5.8 – 28.6 km)
                 </div>
                 <div className="flex flex-col gap-1 max-h-36 overflow-y-auto pr-1">
-                  {NAMED_ROUTES.map((rt) => (
-                    <button
-                      key={rt.id}
-                      type="button"
-                      onClick={() => {
-                        engine.startNamedRoute(rt.id);
-                        onCloseEvents();
-                      }}
-                      className="px-2 py-1 text-left bg-white/5 hover:bg-white/15 border border-white/10 text-[11px] flex items-center justify-between gap-2 text-slate-200 cursor-pointer"
-                    >
-                      <span className="truncate">{rt.name}</span>
-                      <span className="font-mono-num text-[#ffd08a] shrink-0">{rt.lengthKm}km</span>
-                    </button>
-                  ))}
+                  {NAMED_ROUTES.map((rt) => {
+                    const isLocked =
+                      !snap.save.openWorld &&
+                      rt.waypoints.some((w) => boroughAt(w[0], w[1]) >= snap.unlockedBoroughs);
+                    return (
+                      <button
+                        key={rt.id}
+                        type="button"
+                        disabled={isLocked}
+                        onClick={() => {
+                          engine.startNamedRoute(rt.id);
+                          onCloseEvents();
+                        }}
+                        className="px-2 py-1 text-left bg-white/5 hover:bg-white/15 border border-white/10 text-[11px] flex items-center justify-between gap-2 text-slate-200 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                      >
+                        <span className="truncate">{rt.name}</span>
+                        <span className="font-mono-num text-[#ffd08a] shrink-0">
+                          {isLocked ? 'Locked' : `${rt.lengthKm}km`}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -623,7 +742,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             className="acrylic-panel -skew-x-6 px-5 py-2 border-2 border-[#7fe6ff] text-white hover:bg-[#7fe6ff] hover:text-[#090b10] transition-colors cursor-pointer"
           >
             <span className="skew-x-6 block text-xs sm:text-sm font-bold uppercase tracking-[0.14em]">
-              Drive In or [B] Enter {snap.nearbyPlace.name} ({snap.nearbyPlace.kind})
+              Drive In or [{kEnterShop}] Enter {snap.nearbyPlace.name} ({snap.nearbyPlace.kind})
             </span>
           </button>
         </div>
@@ -641,6 +760,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   ? 'top-[190px] sm:top-[84px]'
                   : 'top-40 sm:top-[56px]'
           }`}
+          style={
+            snap.mirrorVisible && snap.mirrorRect
+              ? { marginTop: snap.mirrorRect.h + 18 }
+              : undefined
+          }
         >
           {snap.toastQueue.slice(0, 3).map((t, idx) => (
             <div
@@ -661,7 +785,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
       {/* RACE FINISH MODAL BANNER */}
       {snap.raceResult && (
-        <div className="acrylic-modal absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 border-[#ffd08a]/60 px-7 py-5 text-center min-w-[270px]">
+        <div
+          data-testid="race-result-banner"
+          className="acrylic-modal absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 border-[#ffd08a]/60 px-7 py-5 text-center min-w-[300px] max-w-[92vw]"
+        >
           <div className="text-[11px] uppercase tracking-[0.26em] text-slate-400">
             {snap.raceResult.subtitle}
           </div>
@@ -678,6 +805,30 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           <div className="mt-1 font-mono-num text-sm font-bold text-[#7fe6ff]">
             {snap.raceResult.payoutText}
           </div>
+          {snap.raceResult.standings && snap.raceResult.standings.length > 0 && (
+            <div
+              data-testid="race-result-standings"
+              className="mt-3 pt-2.5 border-t border-white/15 flex flex-col gap-1 text-left"
+            >
+              {snap.raceResult.standings.map((row) => (
+                <div
+                  key={`${row.pos}-${row.name}`}
+                  className={`flex items-center justify-between gap-4 px-2 py-0.5 text-xs font-mono-num ${
+                    row.isPlayer
+                      ? 'bg-[#ff7a1a]/20 border border-[#ffd08a]/40 text-[#ffd08a] font-bold'
+                      : row.out
+                        ? 'text-slate-500 line-through'
+                        : 'text-slate-200'
+                  }`}
+                >
+                  <span className="truncate">
+                    #{row.pos} {row.name}
+                  </span>
+                  <span className="shrink-0 text-right">{row.stat}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -696,7 +847,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             onClick={() => engine.dismissArrest()}
             className="mt-2 px-5 py-1.5 bg-rose-500 hover:bg-rose-400 text-[#090b10] font-display text-base font-bold uppercase tracking-wider cursor-pointer"
           >
-            Continue [Space]
+            Continue [{kNitro}]
           </button>
         </div>
       )}
@@ -717,7 +868,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <div className="acrylic-panel px-2.5 py-2 sm:px-3 sm:py-2.5 w-40 sm:w-56 flex flex-col gap-1.5 sm:gap-2">
               <div>
                 <div className="flex justify-between gap-2 text-[9px] sm:text-[10px] uppercase tracking-wider text-slate-300 mb-0.5">
-                  <span>Nitro [Space]</span>
+                  <span>Nitro [{kNitro}]</span>
                   <span className="font-mono-num text-[#ff9a3a]">
                     {Math.round(snap.nitroRatio * 100)}%
                   </span>
@@ -745,7 +896,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
               <div>
                 <div className="flex justify-between gap-2 text-[9px] sm:text-[10px] uppercase tracking-wider text-slate-300 mb-0.5">
-                  <span>Breaker [Q]</span>
+                  <span>Breaker [{kBreaker}]</span>
                   <span className="font-mono-num text-[#ffd08a]">
                     {snap.speedBreakerActive ? 'ACTIVE' : `${Math.round(snap.speedBreakerRatio * 100)}%`}
                   </span>
@@ -762,16 +913,33 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
           {/* BOTTOM-RIGHT: Styled Speedometer, Tachometer & Drag Manual Gearbox */}
           <div className="flex flex-col items-end gap-1.5 sm:gap-2">
-            {(snap.drafting || snap.driftScore > 0) && (
-              <div className="flex items-center gap-1.5">
+            {(snap.drafting || snap.driftScore > 0 || snap.raceType === 'drift' || snap.tireBlown) && (
+              <div className="flex flex-wrap justify-end items-center gap-1.5">
+                {snap.tireBlown && (
+                  <span
+                    data-testid="tire-blown-badge"
+                    className="px-2 py-0.5 bg-rose-600/95 text-white font-display text-[11px] sm:text-xs font-bold uppercase tracking-wider shadow"
+                  >
+                    TIRES SHREDDED · -50% SPD
+                  </span>
+                )}
                 {snap.drafting && (
                   <span className="px-2 py-0.5 bg-[#7fe6ff]/90 text-[#090b10] font-display text-[11px] sm:text-xs font-bold uppercase tracking-wider shadow">
                     SLIPSTREAM
                   </span>
                 )}
-                {snap.driftScore > 0 && (
-                  <span className="px-2 py-0.5 bg-[#ff7a1a]/95 text-[#090b10] font-mono-num text-[11px] sm:text-xs font-bold uppercase tracking-wider shadow">
-                    DRIFT +{snap.driftScore.toLocaleString()}
+                {(snap.driftScore > 0 || snap.raceType === 'drift') && (
+                  <span
+                    data-testid="drift-hud-badge"
+                    className={`px-2 py-0.5 font-mono-num text-[11px] sm:text-xs font-bold uppercase tracking-wider shadow ${
+                      snap.driftInSection
+                        ? 'bg-[#38bdf8] text-[#090b10]'
+                        : 'bg-[#ff7a1a]/95 text-[#090b10]'
+                    }`}
+                  >
+                    {snap.raceType === 'drift'
+                      ? `DRIFT ${snap.driftEventScore.toLocaleString()}${snap.driftScore > 0 ? ` (+${snap.driftScore.toLocaleString()})` : ''} · ${snap.driftChain}x${snap.driftInSection ? ' ZONE' : ''}`
+                      : `DRIFT +${snap.driftScore.toLocaleString()} · ${snap.driftChain}x`}
                   </span>
                 )}
               </div>
@@ -780,23 +948,31 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             {snap.raceType === 'drag' && (
               <div className="pointer-events-auto acrylic-panel px-2.5 py-1.5 sm:px-3 sm:py-2 w-44 sm:w-56">
                 <div className="flex items-center justify-between text-xs mb-1">
-                  <span className="font-display text-base sm:text-lg font-bold uppercase text-white">
-                    Gear <span className="text-[#ffd08a] font-mono-num">{snap.dragGear}</span>/6
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-display text-base sm:text-lg font-bold uppercase text-white">
+                      Gear <span className="text-[#ffd08a] font-mono-num">{snap.dragGear}</span>/6
+                    </span>
+                    <span
+                      data-testid="drag-lane-badge"
+                      className="px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider bg-white/10 border border-white/20 text-[#7fe6ff]"
+                    >
+                      Lane {snap.dragLane === 0 ? 'L' : 'R'}
+                    </span>
+                  </div>
                   <div className="flex gap-1">
                     <button
                       type="button"
                       onClick={() => engine.shiftDragGear(-1)}
                       className="px-2 py-0.5 text-[10px] font-bold bg-white/10 border border-white/20 text-white cursor-pointer"
                     >
-                      F-
+                      {kShiftDown}-
                     </button>
                     <button
                       type="button"
                       onClick={() => engine.shiftDragGear(1)}
                       className="px-2 py-0.5 text-[10px] font-bold bg-[#ff7a1a] text-[#090b10] cursor-pointer"
                     >
-                      E+
+                      {kShiftUp}+
                     </button>
                   </div>
                 </div>
@@ -817,11 +993,83 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   />
                 </div>
                 <div className="mt-1 flex justify-between text-[9px] uppercase tracking-wider text-slate-400">
-                  <span>E Up · F Down</span>
-                  {snap.dragShiftBoost && <span className="text-[#7fe6ff] font-bold">BOOST</span>}
+                  <span>{kLeft}/{kRight} Lane · {kShiftUp}/{kShiftDown} Shift</span>
+                  {snap.dragRedlineRatio > 0.25 ? (
+                    <span className="text-rose-400 font-bold animate-pulse">
+                      REDLINE {Math.round(snap.dragRedlineRatio * 100)}%
+                    </span>
+                  ) : (
+                    snap.dragShiftBoost && <span className="text-[#7fe6ff] font-bold">BOOST</span>
+                  )}
                 </div>
               </div>
             )}
+
+            <div className="pointer-events-auto flex items-center gap-1.5">
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="camera-view-badge"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  engine.cycleCameraView();
+                }}
+                title={`Cycle Camera View [${kCam}] · Hold [${kLookBack}] to Look Back`}
+                className={`acrylic-bar px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider cursor-pointer ${
+                  snap.lookingBack
+                    ? 'border-[#ff7a1a] text-[#ffd08a]'
+                    : 'text-[#7fe6ff] hover:border-[#7fe6ff]'
+                }`}
+              >
+                {snap.lookingBack ? `LOOK BACK [${kLookBack}]` : `${snap.cameraLabel} [${kCam}]`}
+              </button>
+              {snap.transmission === 'manual' && snap.raceType !== 'drag' && (
+                <div
+                  data-testid="manual-shift-indicator"
+                  className={`acrylic-bar px-2 py-0.5 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider ${
+                    snap.revLimiterActive
+                      ? 'border-rose-500 text-rose-300 animate-pulse'
+                      : snap.shiftHint === 'up'
+                        ? 'border-emerald-400 text-emerald-300'
+                        : snap.shiftHint === 'down'
+                          ? 'border-[#ffd08a] text-[#ffd08a]'
+                          : 'text-slate-200'
+                  }`}
+                >
+                  <span>
+                    {snap.revLimiterActive
+                      ? `LIMITER · SHIFT [${kShiftUp}]`
+                      : snap.shiftHint === 'up'
+                        ? `SHIFT UP [${kShiftUp}]`
+                        : snap.shiftHint === 'down'
+                          ? `DOWN [${kShiftDown}]`
+                          : `MANUAL ${kShiftUp}/${kShiftDown}`}
+                  </span>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      engine.shiftManualGear(-1);
+                    }}
+                    className="px-1.5 bg-white/10 hover:bg-white/20 border border-white/15 text-white cursor-pointer"
+                  >
+                    {kShiftDown}-
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      engine.shiftManualGear(1);
+                    }}
+                    className="px-1.5 bg-[#ff7a1a] hover:bg-[#ff9442] text-[#090b10] cursor-pointer"
+                  >
+                    {kShiftUp}+
+                  </button>
+                </div>
+              )}
+            </div>
 
             <div
               className={`acrylic-panel ${gaugeTheme.border} px-3 py-1.5 sm:px-4 sm:py-2 text-right min-w-[132px] sm:min-w-[168px]`}
@@ -832,12 +1080,12 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 {snap.raceType !== 'drag' && (
                   <span
                     className={`font-mono-num text-xs sm:text-sm font-bold px-1.5 py-0.5 border ${
-                      snap.rpmRatio >= 0.88
+                      snap.revLimiterActive || snap.rpmRatio >= 0.88
                         ? 'border-rose-400/80 bg-rose-500/30 text-rose-200'
                         : 'border-white/15 bg-white/10 text-[#ffd08a]'
                     }`}
                   >
-                    G{snap.gear}
+                    {snap.transmission === 'manual' ? `M${snap.gear}` : `G${snap.gear}`}
                   </span>
                 )}
                 <div
@@ -857,7 +1105,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   />
                   <div
                     className={`h-full transition-all duration-75 ${
-                      snap.rpmRatio >= 0.88
+                      snap.revLimiterActive || snap.rpmRatio >= 0.88
                         ? 'bg-rose-500'
                         : snap.rpmRatio >= 0.72
                           ? 'bg-[#ff7a1a]'

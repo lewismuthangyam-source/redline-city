@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "basePath": "./assets/",
+  "decoders": {
+    "meshopt": true,
+    "dracoPath": "./decoders/draco/",
+    "ktx2TranscoderPath": "./decoders/basis/"
+  },
+  "assets": [
+    {
+      "id": "test_prop_beacon",
+      "url": "test-prop.glb",
+      "kind": "glb",
+      "compression": "none",
+      "weight": 1,
+      "optional": false,
+      "description": "Pipeline verification beacon mesh (.glb)"
+    }
+  ]
+}

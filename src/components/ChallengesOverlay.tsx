@@ -16,6 +16,7 @@ const FILTER_TABS: Array<{ id: 'all' | EventType; label: string }> = [
   { id: 'drag', label: 'Drag' },
   { id: 'speedtrap', label: 'Speedtrap' },
   { id: 'tollbooth', label: 'Tollbooth' },
+  { id: 'drift', label: 'Drift' },
 ];
 
 export const ChallengesOverlay: React.FC<ChallengesOverlayProps> = ({
